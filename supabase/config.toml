@@ -57,3 +57,6 @@ verify_jwt = false
 
 [functions.whatsapp-official]
 verify_jwt = true
+
+[functions.rotation-notify]
+verify_jwt = true

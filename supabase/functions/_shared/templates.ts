@@ -201,6 +201,30 @@ export const TEMPLATES = {
     buttons: ["Recebi", "Não recebi"],
   },
 
+  escala_folgas: {
+    name: "pontzap_escala_folgas",
+    purpose: "Escala do mês publicada — folgas do guardião",
+    audience: "Guardião",
+    body:
+      "A escala de folgas de {{1}} da empresa {{2}} está disponível.\n\n" +
+      "Suas folgas extras: {{3}}\nFolga fixa: {{4}}\n\n" +
+      "Em caso de dúvida, fale com a empresa.",
+    examples: ["dezembro de 2026", "Aqualife Piscinas", "sáb 12/12, ter 15/12, qui 24/12, sex 01/01", "toda segunda"],
+    footer: FOOTER,
+  },
+
+  escala_coberturas: {
+    name: "pontzap_escala_coberturas",
+    purpose: "Escala do mês publicada — agenda do folguista",
+    audience: "Folguista",
+    body:
+      "A escala de coberturas de {{1}} da empresa {{2}} está disponível. Você cobre {{3}} folgas " +
+      "no período de {{4}}. O condomínio e o guardião de cada dia estão no aplicativo PONTZAP.",
+    examples: ["dezembro de 2026", "Aqualife Piscinas", "17", "07/12 a 03/01"],
+    footer: FOOTER,
+    buttons: ["Ver detalhes"],
+  },
+
   vale_nao_recebido: {
     name: "pontzap_vale_nao_recebido",
     purpose: "Funcionário avisou que o vale pago não caiu",

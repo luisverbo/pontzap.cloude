@@ -8,7 +8,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { format, isToday, isTomorrow, startOfDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { CalendarOff, CalendarCheck, Repeat } from 'lucide-react';
+import { CalendarOff, CalendarCheck, Repeat, MapPin } from 'lucide-react';
 import { DAY_OFF_KINDS, fetchWeeklyDaysOff, type DayOff } from '@/hooks/useDayOffs';
 import { DAYS_OF_WEEK } from '@/types';
 
@@ -18,6 +18,8 @@ export default function MyDayOffs() {
   const [weeklyOff, setWeeklyOff] = useState<number[]>([]);
   const [upcoming, setUpcoming] = useState<DayOff[]>([]);
   const [past, setPast] = useState<DayOff[]>([]);
+  // Folguista: folgas de outros que ele cobre (dia, condomínio, de quem)
+  const [coverages, setCoverages] = useState<{ id: string; date: string; location: string; guardian: string }[]>([]);
 
   useEffect(() => {
     (async () => {
@@ -37,6 +39,35 @@ export default function MyDayOffs() {
           .order('date', { ascending: true });
 
         const today = startOfDay(new Date());
+        const todayIso = format(today, 'yyyy-MM-dd');
+
+        const { data: covers } = await supabase
+          .from('day_offs' as any)
+          .select('id, date, employee_id, cover_location_id')
+          .eq('substitute_id', emp.id)
+          .gte('date', todayIso)
+          .order('date', { ascending: true });
+        const coverRows = (covers || []) as any[];
+        if (coverRows.length) {
+          const locIds = [...new Set(coverRows.map((c) => c.cover_location_id).filter(Boolean))];
+          const empIds = [...new Set(coverRows.map((c) => c.employee_id))];
+          const [{ data: locs }, { data: emps }] = await Promise.all([
+            locIds.length ? supabase.from('locations').select('id, name').in('id', locIds) : Promise.resolve({ data: [] as any[] }),
+            supabase.from('employees').select('id, user_id').in('id', empIds),
+          ]);
+          const userIds = (emps || []).map((e: any) => e.user_id).filter(Boolean);
+          const { data: profs } = userIds.length
+            ? await supabase.from('profiles').select('id, name').in('id', userIds)
+            : { data: [] as any[] };
+          const nameByEmp = new Map((emps || []).map((e: any) => [e.id, (profs || []).find((p: any) => p.id === e.user_id)?.name]));
+          setCoverages(coverRows.map((c) => ({
+            id: c.id,
+            date: c.date,
+            location: (locs || []).find((l: any) => l.id === c.cover_location_id)?.name || 'Condomínio a definir',
+            guardian: nameByEmp.get(c.employee_id) || 'guardião',
+          })));
+        }
+
         const all = (offs || []) as unknown as DayOff[];
         setUpcoming(all.filter((o) => new Date(`${o.date}T12:00:00`) >= today));
         setPast(all.filter((o) => new Date(`${o.date}T12:00:00`) < today).reverse().slice(0, 10));
@@ -86,6 +117,38 @@ export default function MyDayOffs() {
                 </div>
               </CardContent>
             </Card>
+
+            {/* Coberturas (folguista) */}
+            {coverages.length > 0 && (
+              <div>
+                <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-2 px-1">
+                  Minhas coberturas
+                </h2>
+                <Card>
+                  <CardContent className="p-4 divide-y divide-border/60">
+                    {coverages.map((c) => {
+                      const d = new Date(`${c.date}T12:00:00`);
+                      const rel = relativeLabel(c.date);
+                      return (
+                        <div key={c.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+                          <div className="text-center shrink-0 w-12">
+                            <p className="text-lg font-bold font-mono tabular-nums leading-none">{format(d, 'dd/MM')}</p>
+                            <p className="text-[11px] text-muted-foreground mt-0.5 capitalize">{format(d, 'EEE', { locale: ptBR })}</p>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium flex items-center gap-1.5 truncate">
+                              <MapPin className="h-3.5 w-3.5 text-primary shrink-0" />{c.location}
+                            </p>
+                            <p className="text-xs text-muted-foreground">Folga de {c.guardian}</p>
+                          </div>
+                          {rel && <Badge variant="info">{rel}</Badge>}
+                        </div>
+                      );
+                    })}
+                  </CardContent>
+                </Card>
+              </div>
+            )}
 
             {/* Próximas folgas */}
             <div>

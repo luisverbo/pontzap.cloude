@@ -34,6 +34,7 @@ import {
   ScrollText,
   Wallet,
   MessageSquareText,
+  CalendarRange,
 } from 'lucide-react';
 
 interface NavItem {
@@ -88,6 +89,7 @@ const navGroups: NavGroup[] = [
       { label: 'Escalas Pontuais', href: '/punctual-schedules', icon: <CalendarCheck className="h-4 w-4" />, roles: ['admin'] },
       { label: 'Feriados', href: '/feriados', icon: <CalendarDays className="h-4 w-4" />, roles: ['admin'] },
       { label: 'Escala de Folgas', href: '/folgas', icon: <CalendarOff className="h-4 w-4" />, roles: ['admin'] },
+      { label: 'Escala 5x2', href: '/escala-5x2', icon: <CalendarRange className="h-4 w-4" />, roles: ['admin'] },
     ],
   },
   {

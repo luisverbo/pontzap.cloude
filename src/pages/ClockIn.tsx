@@ -101,6 +101,7 @@ export default function ClockIn() {
   const [locationError, setLocationError] = useState<string | null>(null);
   const [gpsErrorKind, setGpsErrorKind] = useState<GeoErrorKind | null>(null);
   const [refreshingLocation, setRefreshingLocation] = useState(false);
+  const [todayCoverage, setTodayCoverage] = useState<{ locationName: string; guardianName: string } | null>(null);
   const [employeeData, setEmployeeData] = useState<{ id: string; locationId: string | null; companyId: string | null; type: string; valorDiaria: number | null } | null>(null);
   const [requireClockPhoto, setRequireClockPhoto] = useState(false);
   const [punchCooldownMinutes, setPunchCooldownMinutes] = useState(15);
@@ -356,9 +357,36 @@ export default function ClockIn() {
           const primaryLocation = employee.employee_locations?.find((l: any) => l.is_primary);
           const firstLocation = employee.employee_locations?.[0];
 
+          // Folguista cobrindo uma folga hoje bate o ponto no condomínio da
+          // cobertura, não no cadastro fixo dele.
+          const todaySP = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+          }).format(new Date());
+          const { data: coverage } = await supabase
+            .from('day_offs' as any)
+            .select('cover_location_id, employee_id')
+            .eq('substitute_id', (employee as any).id)
+            .eq('date', todaySP)
+            .not('cover_location_id', 'is', null)
+            .limit(1)
+            .maybeSingle();
+          if (coverage) {
+            const cov = coverage as any;
+            const [{ data: loc }, { data: covered }] = await Promise.all([
+              supabase.from('locations').select('name').eq('id', cov.cover_location_id).maybeSingle(),
+              supabase.from('employees').select('user_id').eq('id', cov.employee_id).maybeSingle(),
+            ]);
+            const { data: prof } = covered?.user_id
+              ? await supabase.from('profiles').select('name').eq('id', covered.user_id).maybeSingle()
+              : { data: null };
+            setTodayCoverage({ locationName: loc?.name || 'condomínio', guardianName: prof?.name || 'guardião' });
+          } else {
+            setTodayCoverage(null);
+          }
+
           setEmployeeData({
             id: employee.id,
-            locationId: primaryLocation?.location_id || firstLocation?.location_id || null,
+            locationId: (coverage as any)?.cover_location_id || primaryLocation?.location_id || firstLocation?.location_id || null,
             companyId: employee.company_id,
             type: (employee as any).type || 'fixed',
             valorDiaria: (employee as any).valor_diaria ?? null,
@@ -634,6 +662,16 @@ export default function ClockIn() {
             <Settings className="h-5 w-5" />
           </Button>
         </div>
+
+        {/* Folguista: onde ele cobre hoje */}
+        {todayCoverage && (
+          <Card className="border-primary/40 bg-primary/5">
+            <CardContent className="p-4 text-sm">
+              <p className="font-semibold">Hoje você cobre: {todayCoverage.locationName}</p>
+              <p className="text-muted-foreground">Folga de {todayCoverage.guardianName}. Bata o ponto lá.</p>
+            </CardContent>
+          </Card>
+        )}
 
         {/* Passagem de turno não lida — quem entra precisa ver antes de tudo */}
         {pendingHandovers.length > 0 && (

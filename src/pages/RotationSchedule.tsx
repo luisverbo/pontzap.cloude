@@ -1,0 +1,638 @@
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { MainLayout } from '@/components/layout/MainLayout';
+import { PageHeader } from '@/components/layout/PageHeader';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { MasterCompanyNotice } from '@/components/MasterCompanyNotice';
+import { supabase } from '@/integrations/supabase/client';
+import { useEmployees } from '@/hooks/useEmployees';
+import { useLocations } from '@/hooks/useLocations';
+import { getCompanyScope, NO_COMPANY_ID } from '@/lib/companyScope';
+import {
+  solveRotation, validateRotation, weeksOfMonth, weekdayOf, WEEKDAY_SHORT,
+  type Assignment, type GuardianInput, type FloaterInput, type PlanWeek,
+} from '@/lib/rotationSolver';
+import { toast } from 'sonner';
+import {
+  CalendarRange, Shuffle, Loader2, Send, Save, AlertTriangle, CheckCircle2, Users, UserCheck,
+} from 'lucide-react';
+
+const MONTH_NAMES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
+  'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+// Ordem de exibição: segunda a domingo
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+const dm = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+const nextMonth = () => {
+  const d = new Date();
+  const n = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+};
+
+interface GuardianCfg { employee_id: string; selected: boolean; off_weekdays: number[] }
+interface FloaterCfg { employee_id: string; selected: boolean; days_per_week: number; off_weekdays: number[] }
+
+interface Plan {
+  id: string;
+  status: 'draft' | 'published';
+  published_at: string | null;
+}
+
+function WeekdayChips({ value, onChange }: { value: number[]; onChange: (v: number[]) => void }) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {WEEK_ORDER.map((wd) => {
+        const on = value.includes(wd);
+        return (
+          <button
+            key={wd}
+            type="button"
+            onClick={() => onChange(on ? value.filter((x) => x !== wd) : [...value, wd])}
+            className={`h-7 min-w-9 px-1.5 rounded-md text-xs border transition-colors ${
+              on ? 'bg-primary text-primary-foreground border-primary' : 'border-border text-muted-foreground hover:border-primary'
+            }`}
+            aria-pressed={on}
+          >
+            {WEEKDAY_SHORT[wd]}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export default function RotationSchedule() {
+  const { employees, loading: employeesLoading } = useEmployees();
+  const { locations } = useLocations();
+
+  const [month, setMonth] = useState(nextMonth());
+  const [companyId, setCompanyId] = useState<string | null>(null);
+
+  const [guardians, setGuardians] = useState<GuardianCfg[]>([]);
+  const [floaters, setFloaters] = useState<FloaterCfg[]>([]);
+  const [blockedByEmployee, setBlockedByEmployee] = useState<Record<string, string[]>>({});
+  const [previousWeekday, setPreviousWeekday] = useState<Record<string, number>>({});
+
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [loadingMonth, setLoadingMonth] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const [editing, setEditing] = useState<{ guardianId: string; week: PlanWeek } | null>(null);
+  const [editDate, setEditDate] = useState('');
+  const [editFloater, setEditFloater] = useState('');
+
+  const weeks = useMemo(() => weeksOfMonth(month), [month]);
+  const nameOf = useCallback(
+    (id: string) => employees.find((e) => e.id === id)?.profile?.name || 'Funcionário',
+    [employees],
+  );
+  const primaryLocationOf = useCallback((id: string) => {
+    const e = employees.find((x) => x.id === id);
+    const loc = e?.locations?.find((l) => l.is_primary) || e?.locations?.[0];
+    return loc?.location_id ?? null;
+  }, [employees]);
+  const locationName = (id: string | null) => locations.find((l) => l.id === id)?.name || 'sem local';
+
+  // ------------------------------------------------------------------ carga
+  const loadMonth = useCallback(async () => {
+    if (employeesLoading) return;
+    setLoadingMonth(true);
+    try {
+      const scope = await getCompanyScope();
+      const cid = scope.companyId === NO_COMPANY_ID ? null : scope.companyId;
+      setCompanyId(cid);
+      if (!cid) return;
+
+      const active = employees.filter((e) => e.is_active);
+      const ids = active.map((e) => e.id);
+
+      // Folga fixa de cada um, lida da Escala Fixa (dias com works = false)
+      const { data: fixed } = ids.length
+        ? await supabase.from('fixed_schedules').select('employee_id, day_of_week, works').in('employee_id', ids)
+        : { data: [] as any[] };
+      const fixedOff = (id: string) =>
+        [...new Set((fixed || []).filter((f: any) => f.employee_id === id && f.works === false).map((f: any) => f.day_of_week))];
+
+      // Escala já salva para o mês?
+      const { data: existing } = await supabase
+        .from('rotation_plans' as any).select('*').eq('company_id', cid).eq('month', `${month}-01`).maybeSingle();
+      const cfg = ((existing as any)?.config || {}) as { guardians?: any[]; floaters?: any[] };
+
+      setGuardians(active.filter((e) => e.type !== 'substitute').map((e) => {
+        const saved = cfg.guardians?.find((g) => g.employee_id === e.id);
+        return {
+          employee_id: e.id,
+          selected: existing ? !!saved : true,
+          off_weekdays: saved?.off_weekdays ?? (fixedOff(e.id).length ? fixedOff(e.id) : [1]),
+        };
+      }));
+      setFloaters(active.map((e) => {
+        const saved = cfg.floaters?.find((f) => f.employee_id === e.id);
+        return {
+          employee_id: e.id,
+          selected: existing ? !!saved : false,
+          days_per_week: saved?.days_per_week ?? 5,
+          off_weekdays: saved?.off_weekdays ?? [1],
+        };
+      }).sort((a, b) => Number(employees.find((x) => x.id === b.employee_id)?.type === 'substitute')
+        - Number(employees.find((x) => x.id === a.employee_id)?.type === 'substitute')));
+
+      // Folgas já registradas no período (fora desta escala) bloqueiam o dia
+      const first = weeks[0]?.dates[0];
+      const last = weeks[weeks.length - 1]?.dates[6];
+      if (first && last) {
+        const { data: offs } = await supabase.from('day_offs' as any)
+          .select('employee_id, substitute_id, date, rotation_plan_id')
+          .gte('date', first).lte('date', last);
+        const blocked: Record<string, string[]> = {};
+        (offs || []).filter((o: any) => o.rotation_plan_id !== (existing as any)?.id).forEach((o: any) => {
+          (blocked[o.employee_id] ||= []).push(o.date);
+          // Folguista já cobrindo outra folga nesse dia também não está livre
+          if (o.substitute_id) (blocked[o.substitute_id] ||= []).push(o.date);
+        });
+        setBlockedByEmployee(blocked);
+      }
+
+      // Dia da última folga extra do mês anterior (para não repetir na virada)
+      const [y, m] = month.split('-').map(Number);
+      const prev = new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7);
+      const { data: prevPlan } = await supabase.from('rotation_plans' as any)
+        .select('id').eq('company_id', cid).eq('month', `${prev}-01`).maybeSingle();
+      const prevMap: Record<string, number> = {};
+      if (prevPlan) {
+        const { data: prevOffs } = await supabase.from('day_offs' as any)
+          .select('employee_id, date').eq('rotation_plan_id', (prevPlan as any).id).order('date');
+        (prevOffs || []).forEach((o: any) => { prevMap[o.employee_id] = weekdayOf(o.date); });
+      }
+      setPreviousWeekday(prevMap);
+
+      if (existing) {
+        setPlan({ id: (existing as any).id, status: (existing as any).status, published_at: (existing as any).published_at });
+        setWarnings((existing as any).warnings || []);
+        const { data: planOffs } = await supabase.from('day_offs' as any)
+          .select('employee_id, substitute_id, date').eq('rotation_plan_id', (existing as any).id).order('date');
+        setAssignments((planOffs || []).map((o: any) => ({
+          guardianId: o.employee_id, floaterId: o.substitute_id, date: o.date,
+        })));
+      } else {
+        setPlan(null);
+        setAssignments([]);
+        setWarnings([]);
+      }
+      setDirty(false);
+    } catch (e) {
+      console.error('Erro ao carregar a escala:', e);
+      toast.error('Erro ao carregar a escala do mês.');
+    } finally {
+      setLoadingMonth(false);
+    }
+  }, [employees, employeesLoading, month, weeks]);
+
+  useEffect(() => { loadMonth(); }, [loadMonth]);
+
+  // ------------------------------------------------------------ entradas
+  const guardianInputs: GuardianInput[] = useMemo(() => guardians.filter((g) => g.selected).map((g) => ({
+    id: g.employee_id,
+    name: nameOf(g.employee_id),
+    locationId: primaryLocationOf(g.employee_id),
+    offWeekdays: g.off_weekdays,
+    blockedDates: blockedByEmployee[g.employee_id] ?? [],
+  })), [guardians, nameOf, primaryLocationOf, blockedByEmployee]);
+
+  const floaterInputs: FloaterInput[] = useMemo(() => floaters.filter((f) => f.selected).map((f) => ({
+    id: f.employee_id,
+    name: nameOf(f.employee_id),
+    daysPerWeek: f.days_per_week,
+    offWeekdays: f.off_weekdays,
+    blockedDates: blockedByEmployee[f.employee_id] ?? [],
+  })), [floaters, nameOf, blockedByEmployee]);
+
+  const problems = useMemo(
+    () => validateRotation(weeks, assignments, guardianInputs, floaterInputs),
+    [weeks, assignments, guardianInputs, floaterInputs],
+  );
+
+  const overlap = guardians.filter((g) => g.selected && floaters.find((f) => f.selected && f.employee_id === g.employee_id));
+
+  // ------------------------------------------------------------ ações
+  const handleGenerate = () => {
+    if (overlap.length) {
+      toast.error(`${nameOf(overlap[0].employee_id)} está marcado como guardião e folguista ao mesmo tempo.`);
+      return;
+    }
+    const r = solveRotation(month, guardianInputs, floaterInputs, { previousWeekday });
+    setAssignments(r.assignments);
+    setWarnings(r.warnings);
+    setDirty(true);
+    if (!r.warnings.length) toast.success('Escala gerada. Confira e salve.');
+  };
+
+  const openEdit = (guardianId: string, week: PlanWeek) => {
+    const current = assignments.find((a) => a.guardianId === guardianId && week.dates.includes(a.date));
+    setEditing({ guardianId, week });
+    setEditDate(current?.date ?? '');
+    setEditFloater(current?.floaterId ?? floaterInputs[0]?.id ?? '');
+  };
+
+  const applyEdit = () => {
+    if (!editing) return;
+    const rest = assignments.filter((a) => !(a.guardianId === editing.guardianId && editing.week.dates.includes(a.date)));
+    const next = editDate && editFloater
+      ? [...rest, { guardianId: editing.guardianId, floaterId: editFloater, date: editDate }]
+      : rest;
+    setAssignments(next.sort((a, b) => a.date.localeCompare(b.date)));
+    setDirty(true);
+    setEditing(null);
+  };
+
+  const save = async (send: boolean) => {
+    if (!companyId) { toast.error('Empresa não encontrada.'); return; }
+    if (problems.length) { toast.error('Corrija os problemas da escala antes de salvar.'); return; }
+    setSaving(true);
+    try {
+      const config = {
+        guardians: guardians.filter((g) => g.selected).map(({ employee_id, off_weekdays }) => ({ employee_id, off_weekdays })),
+        floaters: floaters.filter((f) => f.selected)
+          .map(({ employee_id, days_per_week, off_weekdays }) => ({ employee_id, days_per_week, off_weekdays })),
+      };
+
+      let planId = plan?.id;
+      if (planId) {
+        const { error } = await supabase.from('rotation_plans' as any)
+          .update({ config, warnings } as any).eq('id', planId);
+        if (error) throw error;
+      } else {
+        const { data, error } = await supabase.from('rotation_plans' as any)
+          .insert({ company_id: companyId, month: `${month}-01`, config, warnings } as any)
+          .select('id, status, published_at').single();
+        if (error) throw error;
+        planId = (data as any).id;
+      }
+
+      // Substitui as folgas da escala pelas atuais
+      const { error: delErr } = await supabase.from('day_offs' as any).delete().eq('rotation_plan_id', planId);
+      if (delErr) throw delErr;
+      if (assignments.length) {
+        const rows = assignments.map((a) => ({
+          company_id: companyId,
+          employee_id: a.guardianId,
+          substitute_id: a.floaterId,
+          date: a.date,
+          kind: 'extra',
+          notes: 'Escala 5x2',
+          rotation_plan_id: planId,
+          cover_location_id: primaryLocationOf(a.guardianId),
+        }));
+        const { error } = await supabase.from('day_offs' as any).insert(rows as any);
+        if (error) throw error;
+      }
+
+      if (send) {
+        const wasPublished = plan?.status === 'published';
+        const { data, error } = await supabase.functions.invoke('rotation-notify', {
+          body: { planId, mode: wasPublished ? 'changed' : 'all' },
+        });
+        if (error) {
+          let info: any = {};
+          try { info = await (error as any).context?.json?.(); } catch { /* ignore */ }
+          throw new Error(info?.error || error.message);
+        }
+        const r = data as any;
+        const parts = [`${r.sent} mensagem(ns) enviada(s)`];
+        if (wasPublished) parts.push(`${r.skipped} sem mudança (não reenviado)`);
+        if (r.noPhone?.length) parts.push(`sem WhatsApp: ${r.noPhone.join(', ')}`);
+        if (r.failed?.length) parts.push(`falhou: ${r.failed.join(', ')}`);
+        toast.success(`Escala publicada. ${parts.join(' · ')}.`, { duration: 8000 });
+      } else {
+        toast.success('Escala salva como rascunho. Ninguém foi avisado ainda.');
+      }
+      await loadMonth();
+    } catch (e: any) {
+      toast.error(`Erro ao salvar: ${e?.message || 'desconhecido'}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ------------------------------------------------------------ tela
+  const monthOptions = useMemo(() => {
+    const out: string[] = [];
+    const d = new Date();
+    for (let i = -1; i <= 3; i++) {
+      const n = new Date(d.getFullYear(), d.getMonth() + i, 1);
+      out.push(`${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`);
+    }
+    return out;
+  }, []);
+  const monthLabel = (m: string) => `${MONTH_NAMES[Number(m.slice(5)) - 1]} de ${m.slice(0, 4)}`;
+
+  const capacity = floaterInputs.reduce((s, f) => s + f.daysPerWeek, 0);
+  const isPublished = plan?.status === 'published';
+
+  const editOptionsDates = editing
+    ? editing.week.dates.filter((d) => {
+      const g = guardianInputs.find((x) => x.id === editing.guardianId);
+      return g && !g.offWeekdays.includes(weekdayOf(d)) && !(g.blockedDates ?? []).includes(d);
+    })
+    : [];
+
+  return (
+    <MainLayout>
+      <div className="max-w-6xl mx-auto space-y-5 animate-fade-in pb-6">
+        <PageHeader
+          icon={<CalendarRange className="h-6 w-6" />}
+          title="Escala 5x2"
+          description="Folga extra semanal dos guardiões, coberta por folguistas que rodam pelos condomínios"
+          actions={
+            <Select value={month} onValueChange={setMonth}>
+              <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {monthOptions.map((m) => <SelectItem key={m} value={m} className="capitalize">{monthLabel(m)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          }
+        />
+        <MasterCompanyNotice />
+
+        {loadingMonth || employeesLoading ? (
+          <div className="space-y-3">{[1, 2].map((i) => <Skeleton key={i} className="h-40 w-full rounded-lg" />)}</div>
+        ) : (
+          <>
+            {plan && (
+              <Card className={isPublished ? 'border-success/40 bg-success/5' : 'border-warning/40 bg-warning/5'}>
+                <CardContent className="p-4 text-sm flex items-center gap-2">
+                  {isPublished ? <CheckCircle2 className="h-4 w-4 text-success" /> : <AlertTriangle className="h-4 w-4 text-warning" />}
+                  {isPublished
+                    ? 'Escala publicada. Se você mudar algo e salvar com envio, só quem teve a escala alterada recebe de novo.'
+                    : 'Rascunho salvo — ninguém foi avisado ainda.'}
+                </CardContent>
+              </Card>
+            )}
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              {/* Guardiões */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base flex items-center gap-2"><Users className="h-4 w-4 text-primary" /> Guardiões</CardTitle>
+                  <p className="text-xs text-muted-foreground">Marque quem ganha a folga extra e confira a folga fixa de cada um.</p>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {guardians.length === 0 && <p className="text-sm text-muted-foreground">Nenhum funcionário fixo ativo.</p>}
+                  {guardians.map((g, i) => (
+                    <div key={g.employee_id} className="rounded-lg border border-border/60 p-3 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <Checkbox
+                          checked={g.selected}
+                          onCheckedChange={(v) => {
+                            setGuardians(guardians.map((x, j) => (j === i ? { ...x, selected: !!v } : x)));
+                            setDirty(true);
+                          }}
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium truncate">{nameOf(g.employee_id)}</p>
+                          <p className="text-xs text-muted-foreground truncate">{locationName(primaryLocationOf(g.employee_id))}</p>
+                        </div>
+                      </div>
+                      {g.selected && (
+                        <div className="flex items-center gap-2 flex-wrap pl-6">
+                          <span className="text-xs text-muted-foreground">Folga fixa:</span>
+                          <WeekdayChips
+                            value={g.off_weekdays}
+                            onChange={(v) => { setGuardians(guardians.map((x, j) => (j === i ? { ...x, off_weekdays: v } : x))); setDirty(true); }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+
+              {/* Folguistas */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base flex items-center gap-2"><UserCheck className="h-4 w-4 text-primary" /> Folguistas</CardTitle>
+                  <p className="text-xs text-muted-foreground">
+                    Quem cobre as folgas. Defina quantos dias por semana cada um trabalha e a folga fixa dele.
+                  </p>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {floaters.map((f, i) => (
+                    <div key={f.employee_id} className="rounded-lg border border-border/60 p-3 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <Checkbox
+                          checked={f.selected}
+                          onCheckedChange={(v) => {
+                            setFloaters(floaters.map((x, j) => (j === i ? { ...x, selected: !!v } : x)));
+                            setDirty(true);
+                          }}
+                        />
+                        <p className="text-sm font-medium truncate flex-1">{nameOf(f.employee_id)}</p>
+                        {employees.find((e) => e.id === f.employee_id)?.type === 'substitute' && (
+                          <Badge variant="secondary" className="shrink-0">Folguista</Badge>
+                        )}
+                      </div>
+                      {f.selected && (
+                        <div className="pl-6 space-y-2">
+                          <div className="flex items-center gap-2">
+                            <Label className="text-xs text-muted-foreground">Dias por semana:</Label>
+                            <Input
+                              type="number" min={1} max={6}
+                              value={f.days_per_week}
+                              onChange={(e) => {
+                                const v = Math.min(6, Math.max(1, parseInt(e.target.value || '1', 10)));
+                                setFloaters(floaters.map((x, j) => (j === i ? { ...x, days_per_week: v } : x)));
+                                setDirty(true);
+                              }}
+                              className="w-20 h-8"
+                            />
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs text-muted-foreground">Folga fixa:</span>
+                            <WeekdayChips
+                              value={f.off_weekdays}
+                              onChange={(v) => { setFloaters(floaters.map((x, j) => (j === i ? { ...x, off_weekdays: v } : x))); setDirty(true); }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  <p className={`text-xs pt-1 ${capacity < guardianInputs.length ? 'text-destructive' : 'text-muted-foreground'}`}>
+                    Cobertura por semana: {capacity} dia(s) para {guardianInputs.length} folga(s) extra(s).
+                  </p>
+                </CardContent>
+              </Card>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={handleGenerate} disabled={!guardianInputs.length || !floaterInputs.length}>
+                <Shuffle className="h-4 w-4 mr-2" />
+                {assignments.length ? 'Gerar de novo' : 'Gerar escala do mês'}
+              </Button>
+            </div>
+
+            {warnings.length > 0 && (
+              <Card className="border-warning/40 bg-warning/5">
+                <CardContent className="p-4 space-y-1">
+                  {warnings.map((w) => (
+                    <p key={w} className="text-sm flex items-start gap-2"><AlertTriangle className="h-4 w-4 text-warning mt-0.5 shrink-0" />{w}</p>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+
+            {problems.length > 0 && (
+              <Card className="border-destructive/40 bg-destructive/5">
+                <CardContent className="p-4 space-y-1">
+                  {problems.map((p) => (
+                    <p key={p} className="text-sm text-destructive flex items-start gap-2"><AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />{p}</p>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+
+            {assignments.length > 0 && (
+              <>
+                {/* Escala por guardião */}
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">Folgas extras por semana</CardTitle>
+                    <p className="text-xs text-muted-foreground">Toque numa folga para trocar o dia ou o folguista.</p>
+                  </CardHeader>
+                  <CardContent className="overflow-x-auto">
+                    <table className="w-full text-sm min-w-[640px]">
+                      <thead>
+                        <tr className="text-left text-xs text-muted-foreground">
+                          <th className="py-2 pr-3 font-medium">Guardião</th>
+                          {weeks.map((w) => (
+                            <th key={w.index} className="py-2 px-2 font-medium">Semana {dm(w.dates[0])}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {guardianInputs.map((g) => (
+                          <tr key={g.id} className="border-t border-border/60">
+                            <td className="py-2 pr-3">
+                              <p className="font-medium">{g.name}</p>
+                              <p className="text-xs text-muted-foreground">fixa: {g.offWeekdays.map((w) => WEEKDAY_SHORT[w]).join(', ') || '—'}</p>
+                            </td>
+                            {weeks.map((w) => {
+                              const a = assignments.find((x) => x.guardianId === g.id && w.dates.includes(x.date));
+                              const weekend = a && [0, 6].includes(weekdayOf(a.date));
+                              return (
+                                <td key={w.index} className="py-2 px-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEdit(g.id, w)}
+                                    className={`w-full text-left rounded-md border px-2 py-1.5 hover:border-primary transition-colors ${
+                                      a ? (weekend ? 'border-primary/40 bg-primary/5' : 'border-border/60') : 'border-dashed border-destructive/50 text-destructive'
+                                    }`}
+                                  >
+                                    {a ? (
+                                      <>
+                                        <span className="font-medium">{WEEKDAY_SHORT[weekdayOf(a.date)]} {dm(a.date)}</span>
+                                        <span className="block text-xs text-muted-foreground truncate">{nameOf(a.floaterId)}</span>
+                                      </>
+                                    ) : 'sem folga'}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+
+                {/* Agenda dos folguistas */}
+                <Card>
+                  <CardHeader className="pb-3"><CardTitle className="text-base">Agenda dos folguistas</CardTitle></CardHeader>
+                  <CardContent className="grid gap-3 md:grid-cols-2">
+                    {floaterInputs.map((f) => {
+                      const mine = assignments.filter((a) => a.floaterId === f.id);
+                      return (
+                        <div key={f.id} className="rounded-lg border border-border/60 p-3">
+                          <p className="font-medium text-sm">{f.name} <span className="text-muted-foreground font-normal">· {mine.length} coberturas</span></p>
+                          <ul className="mt-2 space-y-1 text-xs">
+                            {mine.map((a) => (
+                              <li key={a.date} className="flex gap-2">
+                                <span className="font-mono tabular-nums w-16 shrink-0">{WEEKDAY_SHORT[weekdayOf(a.date)]} {dm(a.date)}</span>
+                                <span className="truncate">{locationName(primaryLocationOf(a.guardianId))} — folga de {nameOf(a.guardianId)}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })}
+                  </CardContent>
+                </Card>
+
+                <div className="flex flex-wrap gap-2 justify-end">
+                  <Button variant="outline" onClick={() => save(false)} disabled={saving || problems.length > 0}>
+                    {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
+                    Salvar rascunho
+                  </Button>
+                  <Button onClick={() => save(true)} disabled={saving || problems.length > 0}>
+                    {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Send className="h-4 w-4 mr-2" />}
+                    {isPublished ? 'Salvar e avisar quem mudou' : 'Publicar e enviar no WhatsApp'}
+                  </Button>
+                </div>
+                {dirty && <p className="text-xs text-muted-foreground text-right">Há mudanças não salvas.</p>}
+              </>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Ajuste manual */}
+      <Dialog open={!!editing} onOpenChange={(o) => { if (!o) setEditing(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{editing ? nameOf(editing.guardianId) : ''} — semana {editing ? dm(editing.week.dates[0]) : ''}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label>Dia da folga extra</Label>
+              <Select value={editDate || 'none'} onValueChange={(v) => setEditDate(v === 'none' ? '' : v)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {editOptionsDates.map((d) => (
+                    <SelectItem key={d} value={d}>{WEEKDAY_SHORT[weekdayOf(d)]} {dm(d)}</SelectItem>
+                  ))}
+                  <SelectItem value="none">Sem folga extra nesta semana</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {editDate && (
+              <div className="space-y-2">
+                <Label>Folguista que cobre</Label>
+                <Select value={editFloater} onValueChange={setEditFloater}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {floaterInputs.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground">
+              Se a troca quebrar alguma regra (folguista em dois lugares, passar dos dias dele…), o aviso aparece em
+              vermelho e o salvar fica travado até corrigir.
+            </p>
+            <Button className="w-full" onClick={applyEdit}>Aplicar</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </MainLayout>
+  );
+}

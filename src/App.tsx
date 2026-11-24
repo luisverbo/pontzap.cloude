@@ -41,6 +41,7 @@ import CondoPortals from "./pages/CondoPortals";
 import PublicPortal from "./pages/PublicPortal";
 import Handovers from "./pages/Handovers";
 import MyHandovers from "./pages/MyHandovers";
+import RotationSchedule from "./pages/RotationSchedule";
 import BlockedAccess from "./pages/BlockedAccess";
 import NotFound from "./pages/NotFound";
 import { Loader2 } from "lucide-react";
@@ -242,6 +243,15 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['admin', 'manager']}>
             <DayOffs />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/escala-5x2"
+        element={
+          <ProtectedRoute allowedRoles={['admin', 'manager']}>
+            <RotationSchedule />
           </ProtectedRoute>
         }
       />
