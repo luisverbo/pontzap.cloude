@@ -70,3 +70,10 @@ verify_jwt = true
 [functions.whatsapp-keepalive]
 # Chamada pelo pg_cron; só lembra quem ligou a opção (idempotente)
 verify_jwt = false
+
+[functions.timesheet-file]
+# Link da contadora: acesso só pelo token (validado dentro da função)
+verify_jwt = false
+
+[functions.send-timesheets]
+verify_jwt = true

@@ -42,6 +42,7 @@ import PublicPortal from "./pages/PublicPortal";
 import Handovers from "./pages/Handovers";
 import MyHandovers from "./pages/MyHandovers";
 import RotationSchedule from "./pages/RotationSchedule";
+import Overtime from "./pages/Overtime";
 import BlockedAccess from "./pages/BlockedAccess";
 import NotFound from "./pages/NotFound";
 import { Loader2 } from "lucide-react";
@@ -243,6 +244,15 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['admin', 'manager']}>
             <DayOffs />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/horas-extras"
+        element={
+          <ProtectedRoute allowedRoles={['admin', 'manager']}>
+            <Overtime />
           </ProtectedRoute>
         }
       />

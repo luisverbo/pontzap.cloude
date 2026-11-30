@@ -35,6 +35,7 @@ import {
   Wallet,
   MessageSquareText,
   CalendarRange,
+  Timer,
 } from 'lucide-react';
 
 interface NavItem {
@@ -98,6 +99,7 @@ const navGroups: NavGroup[] = [
     items: [
       { label: 'Folguistas', href: '/anotacoes', icon: <UserCheck className="h-4 w-4" />, roles: ['admin', 'manager'] },
       { label: 'Banco de Horas', href: '/banco-horas', icon: <Clock className="h-4 w-4" />, roles: ['admin', 'manager'] },
+      { label: 'Horas Extras e Folha', href: '/horas-extras', icon: <Timer className="h-4 w-4" />, roles: ['admin', 'manager'] },
       { label: 'Ocorrências', href: '/ocorrencias', icon: <ClipboardList className="h-4 w-4" />, roles: ['admin', 'manager'] },
       { label: 'Passagens de Turno', href: '/passagens-turno', icon: <MessageSquareText className="h-4 w-4" />, roles: ['admin', 'manager'] },
       { label: 'Justificativas', href: '/justificativas', icon: <FileHeart className="h-4 w-4" />, roles: ['admin', 'manager'] },

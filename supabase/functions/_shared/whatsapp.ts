@@ -22,7 +22,7 @@
 // com 'meta' ele escolhe sozinho entre texto livre grátis (janela aberta) e
 // template; com os outros provedores manda o texto de sempre.
 
-import { TEMPLATES, TEMPLATE_LANGUAGE, sanitizeParam, type TemplateKey } from "./templates.ts";
+import { TEMPLATES, TEMPLATE_LANGUAGE, sanitizeParam, type TemplateKey, type TemplateDef } from "./templates.ts";
 
 export interface WhatsAppConfig {
   provider: "evolution" | "webhook" | "meta";
@@ -144,6 +144,32 @@ async function sendMetaText(config: WhatsAppConfig, to: string, body: string): P
   return r.ok;
 }
 
+/** Janela de 24 h aberta para este número? (uso fora deste módulo) */
+export async function windowIsOpen(supabase: any, phone: string): Promise<boolean> {
+  return isWindowOpen(supabase, formatPhoneNumber(phone));
+}
+
+/** Arquivo (PDF) por link. Só com a janela aberta — e aí é grátis. */
+export async function sendMetaDocument(
+  config: WhatsAppConfig,
+  phone: string,
+  link: string,
+  filename: string,
+  caption: string,
+): Promise<boolean> {
+  const r = await metaRequest(config, `${config.meta!.phoneNumberId}/messages`, {
+    body: {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: formatPhoneNumber(phone),
+      type: "document",
+      document: { link, filename, caption: caption.slice(0, 1024) },
+    },
+  });
+  if (!r.ok) console.error("Meta: falha no documento:", metaErrorText(r));
+  return r.ok;
+}
+
 /**
  * Mensagem com botões de resposta (até 3). Só vale com a janela de 24 h
  * aberta — e aí é grátis. O toque chega no webhook como button_reply.id.
@@ -179,8 +205,9 @@ async function sendMetaTemplate(
   key: TemplateKey,
   params: unknown[],
   buttonPayloads: string[],
+  urlSuffix?: string,
 ): Promise<boolean> {
-  const def = TEMPLATES[key];
+  const def: TemplateDef = TEMPLATES[key];
   const components: unknown[] = [
     { type: "body", parameters: params.map((p) => ({ type: "text", text: sanitizeParam(p) })) },
   ];
@@ -192,6 +219,14 @@ async function sendMetaTemplate(
       parameters: [{ type: "payload", payload: buttonPayloads[index] ?? "ack" }],
     });
   });
+  if (def.urlButton) {
+    components.push({
+      type: "button",
+      sub_type: "url",
+      index: String(def.buttons?.length ?? 0),
+      parameters: [{ type: "text", text: urlSuffix ?? "" }],
+    });
+  }
 
   const r = await metaRequest(config, `${config.meta!.phoneNumberId}/messages`, {
     body: {
@@ -279,6 +314,8 @@ export interface TemplateSpec {
    * graça quando a pessoa tocar.
    */
   buttons?: string[];
+  /** Sufixo do botão de link do template (ex.: token do arquivo). */
+  urlSuffix?: string;
 }
 
 /**
@@ -317,7 +354,7 @@ export async function sendNotification(
       payloads = payloads.map((p) => (p === "@details" ? `detail:${data?.id ?? ""}` : p));
     }
 
-    return await sendMetaTemplate(config, to, spec.template, spec.params, payloads);
+    return await sendMetaTemplate(config, to, spec.template, spec.params, payloads, spec.urlSuffix);
   } catch (error) {
     console.error("Erro ao enviar aviso pela API oficial:", error);
     return false;

@@ -25,7 +25,14 @@ export interface TemplateDef {
   footer?: string;
   /** Textos dos botões de resposta rápida, na ordem. */
   buttons?: string[];
+  /**
+   * Botão de link (fica depois das respostas rápidas). A URL termina em {{1}}
+   * e o envio completa com o sufixo (ex.: um token).
+   */
+  urlButton?: { text: string; url: string; example: string };
 }
+
+const FUNCTIONS_URL = `${(Deno.env.get("SUPABASE_URL") ?? "").replace(/\/$/, "")}/functions/v1`;
 
 export const TEMPLATE_LANGUAGE = "pt_BR";
 const FOOTER = "PONTZAP · ponto eletrônico";
@@ -250,6 +257,22 @@ export const TEMPLATES = {
     buttons: ["Ok, ciente"],
   },
 
+  folha_ponto: {
+    name: "pontzap_folha_ponto",
+    purpose: "Folha de ponto do mês para a contadora",
+    audience: "Contadora",
+    body:
+      "Folha de ponto de {{1}} referente a {{2}}, enviada pela empresa {{3}}. " +
+      "Horas extras aprovadas no mês: {{4}}. O arquivo em PDF está disponível no botão abaixo.",
+    examples: ["João da Silva", "dezembro de 2026", "Aqualife Piscinas", "6h00"],
+    footer: FOOTER,
+    urlButton: {
+      text: "Abrir folha",
+      url: `${FUNCTIONS_URL}/timesheet-file?t={{1}}`,
+      example: `${FUNCTIONS_URL}/timesheet-file?t=3f2a9c1e`,
+    },
+  },
+
   vale_nao_recebido: {
     name: "pontzap_vale_nao_recebido",
     purpose: "Funcionário avisou que o vale pago não caiu",
@@ -275,12 +298,11 @@ export function buildCreatePayload(def: TemplateDef) {
     },
   ];
   if (def.footer) components.push({ type: "FOOTER", text: def.footer });
-  if (def.buttons?.length) {
-    components.push({
-      type: "BUTTONS",
-      buttons: def.buttons.map((text) => ({ type: "QUICK_REPLY", text })),
-    });
+  const buttons: unknown[] = (def.buttons ?? []).map((text) => ({ type: "QUICK_REPLY", text }));
+  if (def.urlButton) {
+    buttons.push({ type: "URL", text: def.urlButton.text, url: def.urlButton.url, example: [def.urlButton.example] });
   }
+  if (buttons.length) components.push({ type: "BUTTONS", buttons });
   return {
     name: def.name,
     language: TEMPLATE_LANGUAGE,
