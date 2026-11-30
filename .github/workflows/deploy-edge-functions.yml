@@ -35,4 +35,5 @@ jobs:
         run: |
           # Deploys every function under supabase/functions/ and respects the
           # per-function verify_jwt settings in supabase/config.toml
-          supabase functions deploy --project-ref hzedbdiznmlnlxnmtoho
+          # --yes: a CLI nova pede confirmação e, sem terminal, desistia sem publicar.
+          supabase functions deploy --project-ref hzedbdiznmlnlxnmtoho --yes
