@@ -309,7 +309,9 @@ export default function Overtime() {
         days: rows.map((r) => ({
           date: r.date,
           entry: r.punches.entry, lunchOut: r.punches.lunchOut, lunchIn: r.punches.lunchIn, exit: r.punches.exit,
-          workedMinutes: r.result.workedMinutes,
+          // Horas normais = trabalhado até a jornada do dia; o que passou disso
+          // só entra se aprovado (coluna de horas extras).
+          normalMinutes: Math.min(r.result.workedMinutes, journey),
           approvedOvertimeMinutes: r.review?.status === 'approved' && !r.stale ? r.review.approved_minutes : 0,
           note: r.result.status === 'incomplete' ? 'Batida incompleta' : r.result.status === 'no_schedule' ? 'Dia sem escala' : undefined,
         })),
@@ -322,7 +324,7 @@ export default function Overtime() {
         employee_id: e.id,
         month: `${month}-01`,
         approved_overtime_minutes: total,
-        worked_minutes: rows.reduce((s, r) => s + r.result.workedMinutes, 0),
+        worked_minutes: rows.reduce((s, r) => s + Math.min(r.result.workedMinutes, journey), 0),
         pdf_path: path,
         file_token: randomToken(), // link novo; o antigo deixa de valer
         closed_at: new Date().toISOString(),

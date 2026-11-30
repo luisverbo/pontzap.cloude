@@ -7,8 +7,9 @@ export interface TimesheetDay {
   lunchOut?: string;
   lunchIn?: string;
   exit?: string;
-  workedMinutes: number;
-  /** Só o que o admin APROVOU (é o que a contadora paga). */
+  /** Horas normais do dia: o trabalhado até a jornada (ex.: até 8h24). */
+  normalMinutes: number;
+  /** Só o que o admin APROVOU (é o que a contadora paga como extra). */
   approvedOvertimeMinutes: number;
   note?: string;
 }
@@ -60,10 +61,12 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
     doc.text(`Jornada: ${d.journeyLabel}`, W - 14, 30, { align: 'right' });
   };
 
+  // Sem "trabalhado bruto": minutos não aprovados não aparecem na folha.
   const cols = [
-    { title: 'Data', x: 14 }, { title: 'Dia', x: 36 }, { title: 'Entrada', x: 52 },
-    { title: 'Saída almoço', x: 76 }, { title: 'Volta almoço', x: 106 }, { title: 'Saída', x: 136 },
-    { title: 'Trabalhado', x: 158 }, { title: 'H.E. aprovada', x: 184 }, { title: 'Observação', x: 214 },
+    { title: 'Data', x: 14 }, { title: 'Dia', x: 34 }, { title: 'Entrada', x: 48 },
+    { title: 'Saída almoço', x: 68 }, { title: 'Volta almoço', x: 94 }, { title: 'Saída', x: 120 },
+    { title: 'Horas normais', x: 140 }, { title: 'Horas extras', x: 168 }, { title: 'Total do dia', x: 194 },
+    { title: 'Observação', x: 222 },
   ];
   const tableHead = (y: number) => {
     doc.setFillColor(240, 240, 240);
@@ -77,7 +80,7 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
 
   header();
   let y = tableHead(44);
-  let totalWorked = 0;
+  let totalNormal = 0;
   let totalOvertime = 0;
 
   const rows = [...d.days].sort((a, b) => a.date.localeCompare(b.date));
@@ -99,16 +102,18 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
     doc.text(hhmm(r.lunchOut), cols[3].x + 1, y);
     doc.text(hhmm(r.lunchIn), cols[4].x + 1, y);
     doc.text(hhmm(r.exit), cols[5].x + 1, y);
-    doc.text(r.workedMinutes ? formatMinutes(r.workedMinutes) : '—', cols[6].x + 1, y);
+    doc.text(r.normalMinutes ? formatMinutes(r.normalMinutes) : '—', cols[6].x + 1, y);
     if (r.approvedOvertimeMinutes > 0) {
       doc.setFont('helvetica', 'bold');
-      doc.text(formatMinutes(r.approvedOvertimeMinutes), cols[7].x + 1, y);
+      doc.text(`+${formatMinutes(r.approvedOvertimeMinutes)}`, cols[7].x + 1, y);
       doc.setFont('helvetica', 'normal');
     } else {
       doc.text('—', cols[7].x + 1, y);
     }
-    if (r.note) doc.text(r.note.slice(0, 48), cols[8].x + 1, y);
-    totalWorked += r.workedMinutes;
+    const dayTotal = r.normalMinutes + r.approvedOvertimeMinutes;
+    doc.text(dayTotal ? formatMinutes(dayTotal) : '—', cols[8].x + 1, y);
+    if (r.note) doc.text(r.note.slice(0, 40), cols[9].x + 1, y);
+    totalNormal += r.normalMinutes;
     totalOvertime += r.approvedOvertimeMinutes;
     y += 5.5;
   });
@@ -120,12 +125,28 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.text('Totais do mês', 15, y);
-  doc.text(formatMinutes(totalWorked), cols[6].x + 1, y);
-  doc.text(formatMinutes(totalOvertime), cols[7].x + 1, y);
+  doc.text(formatMinutes(totalNormal), cols[6].x + 1, y);
+  doc.text(`+${formatMinutes(totalOvertime)}`, cols[7].x + 1, y);
+  doc.text(formatMinutes(totalNormal + totalOvertime), cols[8].x + 1, y);
+
+  // Resumo para a contadora: o que pagar como extra fica isolado e claro.
+  y += 9;
+  if (y > H - 50) { doc.addPage(); header(); y = 50; }
+  doc.setDrawColor(13, 148, 136);
+  doc.setLineWidth(0.5);
+  doc.roundedRect(14, y - 5, 150, 24, 2, 2, 'S');
+  doc.setLineWidth(0.2);
+  doc.setFontSize(10);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  y += 7;
-  doc.text(`Horas extras aprovadas pelo empregador no período: ${formatMinutes(totalOvertime)}`, 14, y);
+  doc.text('Horas normais (jornada):', 18, y + 1);
+  doc.text(formatMinutes(totalNormal), 112, y + 1);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Horas extras a pagar (aprovadas):', 18, y + 7);
+  doc.text(formatMinutes(totalOvertime), 112, y + 7);
+  doc.setFont('helvetica', 'normal');
+  doc.text('Total de horas do mês:', 18, y + 13);
+  doc.text(formatMinutes(totalNormal + totalOvertime), 112, y + 13);
+  y += 24;
 
   // Assinaturas
   const sy = Math.min(Math.max(y + 22, H - 22), H - 12);
