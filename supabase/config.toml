@@ -60,3 +60,6 @@ verify_jwt = true
 
 [functions.rotation-notify]
 verify_jwt = true
+
+[functions.rotation-swap]
+verify_jwt = true

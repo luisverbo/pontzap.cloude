@@ -225,6 +225,31 @@ export const TEMPLATES = {
     buttons: ["Ver detalhes"],
   },
 
+  troca_folga_oferta: {
+    name: "pontzap_troca_folga_oferta",
+    purpose: "Colega quer trocar a folga — só para quem pode aceitar",
+    audience: "Guardião com folga na mesma semana",
+    body:
+      "Pedido de troca de folga: um colega da escala quer trocar a folga dele de {{1}} pela sua folga de {{2}}. " +
+      "Se você aceitar, você passa a folgar {{1}} e ele passa a folgar {{2}}. " +
+      "A troca é feita na hora e a escala é atualizada para todos.",
+    examples: ["sáb 05/12", "qua 02/12"],
+    footer: FOOTER,
+    buttons: ["Aceito a troca", "Não quero"],
+  },
+
+  troca_folga_empresa: {
+    name: "pontzap_troca_folga_empresa",
+    purpose: "Aviso à empresa: guardiões trocaram folga entre si",
+    audience: "Dono da empresa",
+    body:
+      "Troca de folga entre guardiões da escala: {{1}} passou a folgar {{2}} e {{3}} passou a folgar {{4}}. " +
+      "A troca foi pedida por {{1}} e aceita por {{3}}, sem necessidade de aprovação.",
+    examples: ["João da Silva", "sáb 05/12", "Maria Souza", "qua 02/12"],
+    footer: FOOTER,
+    buttons: ["Ok, ciente"],
+  },
+
   vale_nao_recebido: {
     name: "pontzap_vale_nao_recebido",
     purpose: "Funcionário avisou que o vale pago não caiu",

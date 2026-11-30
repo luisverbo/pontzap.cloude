@@ -11,6 +11,7 @@ import { ptBR } from 'date-fns/locale';
 import { CalendarOff, CalendarCheck, Repeat, MapPin } from 'lucide-react';
 import { DAY_OFF_KINDS, fetchWeeklyDaysOff, type DayOff } from '@/hooks/useDayOffs';
 import { DAYS_OF_WEEK } from '@/types';
+import { RotationSwapPanel } from '@/components/dayoffs/RotationSwapPanel';
 
 export default function MyDayOffs() {
   const { user } = useAuth();
@@ -20,6 +21,8 @@ export default function MyDayOffs() {
   const [past, setPast] = useState<DayOff[]>([]);
   // Folguista: folgas de outros que ele cobre (dia, condomínio, de quem)
   const [coverages, setCoverages] = useState<{ id: string; date: string; location: string; guardian: string }[]>([]);
+
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     (async () => {
@@ -77,7 +80,7 @@ export default function MyDayOffs() {
         setLoading(false);
       }
     })();
-  }, [user]);
+  }, [user, reloadKey]);
 
   const relativeLabel = (dateStr: string): string | null => {
     const d = new Date(`${dateStr}T12:00:00`);
@@ -117,6 +120,9 @@ export default function MyDayOffs() {
                 </div>
               </CardContent>
             </Card>
+
+            {/* Troca de folga entre guardiões (Escala 5x2) */}
+            <RotationSwapPanel onChanged={() => setReloadKey((k) => k + 1)} />
 
             {/* Coberturas (folguista) */}
             {coverages.length > 0 && (

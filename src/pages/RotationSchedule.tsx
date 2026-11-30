@@ -226,6 +226,10 @@ export default function RotationSchedule() {
 
   // ------------------------------------------------------------ ações
   const handleGenerate = () => {
+    if (plan?.status === 'published' && assignments.length &&
+        !window.confirm('Gerar de novo descarta a escala publicada, inclusive trocas que os guardiões fizeram entre si. Continuar?')) {
+      return;
+    }
     if (overlap.length) {
       toast.error(`${nameOf(overlap[0].employee_id)} está marcado como guardião e folguista ao mesmo tempo.`);
       return;
@@ -242,6 +246,23 @@ export default function RotationSchedule() {
     setEditing({ guardianId, week });
     setEditDate(current?.date ?? '');
     setEditFloater(current?.floaterId ?? floaterInputs[0]?.id ?? '');
+  };
+
+  /** Troca as folgas de dois guardiões na mesma semana (o folguista segue o dia). */
+  const swapWith = (otherId: string) => {
+    if (!editing) return;
+    const inWeek = (a: Assignment) => editing.week.dates.includes(a.date);
+    const mine = assignments.find((a) => a.guardianId === editing.guardianId && inWeek(a));
+    const theirs = assignments.find((a) => a.guardianId === otherId && inWeek(a));
+    if (!mine || !theirs) return;
+    const rest = assignments.filter((a) => a !== mine && a !== theirs);
+    setAssignments([
+      ...rest,
+      { guardianId: editing.guardianId, date: theirs.date, floaterId: theirs.floaterId },
+      { guardianId: otherId, date: mine.date, floaterId: mine.floaterId },
+    ].sort((a, b) => a.date.localeCompare(b.date)));
+    setDirty(true);
+    setEditing(null);
   };
 
   const applyEdit = () => {
@@ -625,6 +646,27 @@ export default function RotationSchedule() {
                 </Select>
               </div>
             )}
+            {editing && (() => {
+              const others = guardianInputs.filter((g) => g.id !== editing.guardianId
+                && assignments.some((a) => a.guardianId === g.id && editing.week.dates.includes(a.date)));
+              const mine = assignments.find((a) => a.guardianId === editing.guardianId && editing.week.dates.includes(a.date));
+              if (!mine || !others.length) return null;
+              return (
+                <div className="space-y-2 border-t border-border/60 pt-3">
+                  <Label>Ou trocar com outro guardião desta semana</Label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {others.map((g) => {
+                      const theirs = assignments.find((a) => a.guardianId === g.id && editing.week.dates.includes(a.date))!;
+                      return (
+                        <Button key={g.id} size="sm" variant="outline" onClick={() => swapWith(g.id)}>
+                          {g.name.split(' ')[0]} · {WEEKDAY_SHORT[weekdayOf(theirs.date)]} {dm(theirs.date)}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
             <p className="text-xs text-muted-foreground">
               Se a troca quebrar alguma regra (folguista em dois lugares, passar dos dias dele…), o aviso aparece em
               vermelho e o salvar fica travado até corrigir.

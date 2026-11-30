@@ -13,6 +13,7 @@
 //       detail:<id>                 → manda o texto completo guardado
 //       late:<alertId>:<resposta>   → registra a resposta ao alerta de atraso
 //       paid:<pedidoId>:<status>    → funcionário confirma se o vale caiu
+//       swap:<id>:accept|decline:<funcionário> → troca de folga entre guardiões
 //  3. Atualiza o status de aprovação dos templates (aprovado/rejeitado).
 //
 // Responde 200 sempre — senão a Meta reenvia em loop.
@@ -20,6 +21,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { resolveWhatsAppConfig, sendNotification, sendWhatsAppMessage } from "../_shared/whatsapp.ts";
+import { afterSwapAccepted, swapDayLabel } from "../_shared/rotationSwap.ts";
 
 const ok = () => new Response("ok", { status: 200 });
 
@@ -212,6 +214,36 @@ serve(async (req: Request): Promise<Response> => {
                 ? `Obrigado! Sua resposta *${LATE_LABELS[responseType] ?? responseType}* foi enviada para a empresa. ✅`
                 : "Não consegui registrar sua resposta agora. Avise a empresa por aqui mesmo.",
             );
+            continue;
+          }
+
+          // ---------- Troca de folga entre guardiões ----------
+          if (buttonPayload.startsWith("swap:")) {
+            const [, swapId, choice, employeeId] = buttonPayload.split(":");
+            const { data: emp } = await db.from("employees").select("user_id").eq("id", employeeId).maybeSingle();
+            const { data: prof } = emp?.user_id
+              ? await db.from("profiles").select("phone").eq("id", emp.user_id).maybeSingle()
+              : { data: null };
+            if (lastDigits(prof?.phone) !== lastDigits(from)) {
+              console.warn("swap: telefone não confere com o funcionário");
+              continue;
+            }
+            if (choice === "decline") {
+              await db.rpc("decline_rotation_swap_as", { _swap_id: swapId, _employee_id: employeeId });
+              await reply(from, "Tudo bem, sua folga continua como estava. ✅");
+              continue;
+            }
+            const { error } = await db.rpc("accept_rotation_swap_as", { _swap_id: swapId, _employee_id: employeeId });
+            if (error) {
+              await reply(from, `Não deu para trocar: ${error.message}`);
+              continue;
+            }
+            const { data: swap } = await db.from("rotation_swaps")
+              .select("requester_date, acceptor_date").eq("id", swapId).maybeSingle();
+            await reply(from, swap
+              ? `Troca feita! ✅ Agora você folga *${swapDayLabel(swap.requester_date)}* (antes era ${swapDayLabel(swap.acceptor_date)}). A escala atualizada chega em seguida.`
+              : "Troca feita! ✅");
+            await afterSwapAccepted(db, swapId);
             continue;
           }
 

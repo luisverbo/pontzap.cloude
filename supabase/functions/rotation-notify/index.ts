@@ -5,6 +5,9 @@
 //   all     → manda para todo mundo da escala (primeira publicação)
 //   changed → manda só para quem teve a escala alterada desde o último envio
 //
+// Também é chamada pelo próprio servidor (service role) depois de uma troca
+// de folga entre guardiões.
+//
 // Guardião recebe as folgas extras dele; folguista recebe a agenda de
 // coberturas (dia, condomínio e de quem é a folga). O que cada pessoa recebeu
 // fica guardado (hash) em rotation_plan_notifications — é assim que sabemos
@@ -56,9 +59,14 @@ serve(async (req: Request): Promise<Response> => {
 
     const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
     if (!token) return json({ error: "Não autenticado." }, 401);
-    const { data: userData, error: userErr } = await db.auth.getUser(token);
-    if (userErr || !userData?.user) return json({ error: "Sessão inválida." }, 401);
-    const userId = userData.user.id;
+    // Chamada interna do servidor (troca de folga aceita) usa a service role.
+    const internal = token === Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    let userId = "";
+    if (!internal) {
+      const { data: userData, error: userErr } = await db.auth.getUser(token);
+      if (userErr || !userData?.user) return json({ error: "Sessão inválida." }, 401);
+      userId = userData.user.id;
+    }
 
     const body = await req.json().catch(() => ({}));
     const planId = String(body?.planId || "");
@@ -69,8 +77,8 @@ serve(async (req: Request): Promise<Response> => {
     if (!plan) return json({ error: "Escala não encontrada." }, 404);
 
     // --- Só quem manda na empresa da escala ---
-    const { data: isMaster } = await db.rpc("is_master_user", { _user_id: userId });
-    let allowed = !!isMaster;
+    const { data: isMaster } = internal ? { data: true } : await db.rpc("is_master_user", { _user_id: userId });
+    let allowed = internal || !!isMaster;
     if (!allowed) {
       const { data: owned } = await db.from("companies").select("id")
         .eq("id", plan.company_id).eq("admin_user_id", userId).maybeSingle();
