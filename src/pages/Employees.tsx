@@ -23,7 +23,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { toast } from 'sonner';
-import { Search, User, MoreVertical, Edit, Trash2, MapPin, History, Loader2, Clock, Plus, Users } from 'lucide-react';
+import { Search, User, MoreVertical, Edit, Trash2, MapPin, History, Loader2, Clock, Plus, Users, KeyRound, Eye, EyeOff } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -94,6 +94,44 @@ export default function Employees() {
     overtime_compensation_mode: 'cash' as 'cash' | 'time_off',
     overtime_rate: null as number | null,
   });
+
+  // Trocar a senha do funcionário (ele esqueceu / perdeu)
+  const [passwordFor, setPasswordFor] = useState<EmployeeWithProfile | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  const openPasswordDialog = (employee: EmployeeWithProfile) => {
+    setPasswordFor(employee);
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowNewPassword(false);
+  };
+
+  const handleSetPassword = async () => {
+    if (!passwordFor) return;
+    if (newPassword.length < 6) { toast.error('A senha precisa ter pelo menos 6 caracteres.'); return; }
+    if (newPassword !== confirmPassword) { toast.error('As duas senhas não são iguais.'); return; }
+    setSavingPassword(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('set-employee-password', {
+        body: { employeeId: passwordFor.id, password: newPassword },
+      });
+      if (error) {
+        let detail = error.message;
+        try { const b = await (error as any).context?.json?.(); if (b?.error) detail = b.error; } catch { /* ignore */ }
+        throw new Error(detail);
+      }
+      if ((data as any)?.error) throw new Error((data as any).error);
+      toast.success(`Senha de ${passwordFor.profile?.name || 'funcionário'} alterada. Passe a nova senha para ele.`);
+      setPasswordFor(null);
+    } catch (e: any) {
+      toast.error(e?.message || 'Erro ao trocar a senha.');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
 
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
   const [primaryLocation, setPrimaryLocation] = useState<string>('');
@@ -461,6 +499,10 @@ export default function Employees() {
                           <Edit className="h-4 w-4 mr-2" />
                           Editar
                         </DropdownMenuItem>
+                        <DropdownMenuItem onClick={(e) => { e.stopPropagation(); openPasswordDialog(employee); }}>
+                          <KeyRound className="h-4 w-4 mr-2" />
+                          Trocar senha
+                        </DropdownMenuItem>
                         <DropdownMenuItem
                           className="text-destructive"
                           onClick={(e) => { e.stopPropagation(); handleDelete(employee); }}
@@ -682,6 +724,57 @@ export default function Employees() {
                 {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                 Salvar
               </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+
+        {/* Trocar senha */}
+        <Dialog open={!!passwordFor} onOpenChange={(open) => { if (!open) setPasswordFor(null); }}>
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <KeyRound className="h-5 w-5" />
+                Trocar senha — {passwordFor?.profile?.name?.split(' ')[0] || 'funcionário'}
+              </DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4 mt-2">
+              <p className="text-sm text-muted-foreground">
+                Defina uma senha nova para <strong>{passwordFor?.profile?.email}</strong>. A senha antiga deixa de
+                funcionar na hora.
+              </p>
+              <div className="space-y-2">
+                <Label htmlFor="new-pass">Nova senha</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="new-pass"
+                    type={showNewPassword ? 'text' : 'password'}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Mínimo 6 caracteres"
+                    autoComplete="new-password"
+                  />
+                  <Button type="button" variant="ghost" size="icon" onClick={() => setShowNewPassword((v) => !v)} aria-label="Mostrar senha">
+                    {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </Button>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="confirm-pass">Repita a nova senha</Label>
+                <Input
+                  id="confirm-pass"
+                  type={showNewPassword ? 'text' : 'password'}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                />
+              </div>
+              <Button className="w-full" onClick={handleSetPassword} disabled={savingPassword}>
+                {savingPassword && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                Salvar nova senha
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                Fica registrado na Trilha de Auditoria que você trocou a senha (a senha em si não é guardada).
+              </p>
             </div>
           </DialogContent>
         </Dialog>

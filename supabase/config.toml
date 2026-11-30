@@ -63,3 +63,6 @@ verify_jwt = true
 
 [functions.rotation-swap]
 verify_jwt = true
+
+[functions.set-employee-password]
+verify_jwt = true
