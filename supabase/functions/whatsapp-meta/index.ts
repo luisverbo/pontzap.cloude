@@ -10,6 +10,7 @@
 //     janela de 24 h em que mandamos texto livre de graça.
 //  2. Trata os cliques nos botões dos templates:
 //       ack                         → só abre a janela (nada a responder)
+//       keepalive                   → lembrete "manter janela aberta" (confirma)
 //       detail:<id>                 → manda o texto completo guardado
 //       late:<alertId>:<resposta>   → registra a resposta ao alerta de atraso
 //       paid:<pedidoId>:<status>    → funcionário confirma se o vale caiu
@@ -157,6 +158,12 @@ serve(async (req: Request): Promise<Response> => {
             : null;
 
           if (!buttonPayload || buttonPayload === "ack") continue;
+
+          // Lembrete "manter janela aberta": o toque já renovou a janela acima.
+          if (buttonPayload === "keepalive") {
+            await reply(from, "✅ Janela renovada por mais 24 h. Os alertas seguem chegando sem custo.");
+            continue;
+          }
 
           // ---------- Ver detalhes ----------
           if (buttonPayload.startsWith("detail:")) {

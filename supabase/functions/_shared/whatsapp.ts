@@ -144,6 +144,35 @@ async function sendMetaText(config: WhatsAppConfig, to: string, body: string): P
   return r.ok;
 }
 
+/**
+ * Mensagem com botões de resposta (até 3). Só vale com a janela de 24 h
+ * aberta — e aí é grátis. O toque chega no webhook como button_reply.id.
+ */
+export async function sendMetaButtons(
+  config: WhatsAppConfig,
+  phone: string,
+  body: string,
+  buttons: { id: string; title: string }[],
+): Promise<boolean> {
+  const r = await metaRequest(config, `${config.meta!.phoneNumberId}/messages`, {
+    body: {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: formatPhoneNumber(phone),
+      type: "interactive",
+      interactive: {
+        type: "button",
+        body: { text: body.slice(0, 1024) },
+        action: {
+          buttons: buttons.slice(0, 3).map((b) => ({ type: "reply", reply: { id: b.id, title: b.title.slice(0, 20) } })),
+        },
+      },
+    },
+  });
+  if (!r.ok) console.error("Meta: falha nos botões:", metaErrorText(r));
+  return r.ok;
+}
+
 async function sendMetaTemplate(
   config: WhatsAppConfig,
   to: string,

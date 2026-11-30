@@ -66,3 +66,7 @@ verify_jwt = true
 
 [functions.set-employee-password]
 verify_jwt = true
+
+[functions.whatsapp-keepalive]
+# Chamada pelo pg_cron; só lembra quem ligou a opção (idempotente)
+verify_jwt = false

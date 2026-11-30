@@ -68,6 +68,7 @@ export default function NotificationRecipients() {
     scope_type: 'all' as NotificationScope,
     scope_id: '' as string,
     is_location_admin: false,
+    keep_window_open: false,
   });
 
   const resetForm = () => {
@@ -82,6 +83,7 @@ export default function NotificationRecipients() {
       scope_type: 'all',
       scope_id: '',
       is_location_admin: false,
+      keep_window_open: false,
     });
     setEditingRecipient(null);
   };
@@ -99,6 +101,7 @@ export default function NotificationRecipients() {
       scope_type: recipient.scope_type as NotificationScope,
       scope_id: recipient.scope_id || '',
       is_location_admin: (recipient as any).is_location_admin || false,
+      keep_window_open: !!(recipient as any).keep_window_open,
     });
     setDialogOpen(true);
   };
@@ -153,7 +156,8 @@ export default function NotificationRecipients() {
         scope_type: formData.scope_type,
         scope_id: formData.scope_type === 'location' ? formData.scope_id : null,
         is_location_admin: formData.is_location_admin,
-      };
+        keep_window_open: formData.keep_window_open,
+      } as any;
 
       if (editingRecipient) {
         // Update existing
@@ -400,6 +404,25 @@ export default function NotificationRecipients() {
                   </div>
                 </div>
 
+                {/* Economia na API oficial: lembrete antes da janela de 24 h fechar */}
+                <div className="space-y-2 p-3 rounded-lg bg-primary/5 border border-primary/20">
+                  <div className="flex items-center space-x-2">
+                    <Checkbox
+                      id="keep_window_open"
+                      checked={formData.keep_window_open}
+                      onCheckedChange={(checked) => setFormData({ ...formData, keep_window_open: checked as boolean })}
+                    />
+                    <Label htmlFor="keep_window_open" className="font-medium cursor-pointer">
+                      Manter a janela de 24 h aberta (economia)
+                    </Label>
+                  </div>
+                  <p className="text-xs text-muted-foreground ml-6">
+                    Só vale para a API oficial do WhatsApp. Mande um "oi" para o número do PONTZAP uma vez; a partir daí,
+                    quando a janela estiver para fechar, chega um botão "Manter aberta". Tocando, os alertas continuam
+                    saindo de graça. Se esquecer, os alertas chegam do mesmo jeito (pelo template pago).
+                  </p>
+                </div>
+
                 <Button className="w-full" onClick={handleSaveRecipient} disabled={saving}>
                   {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                   {editingRecipient ? 'Salvar' : 'Adicionar'}
@@ -471,6 +494,11 @@ export default function NotificationRecipients() {
                     <p className="text-xs text-muted-foreground">
                       {getScopeLabel(recipient)}
                     </p>
+                    {(recipient as any).keep_window_open && (
+                      <span className="inline-flex px-2 py-0.5 rounded text-xs bg-success/15 text-success font-medium">
+                        Janela 24 h
+                      </span>
+                    )}
                     {isLocationAdmin(recipient) && (
                       <span className="inline-flex px-2 py-0.5 rounded text-xs bg-warning/20 text-warning font-medium">
                         Síndico
