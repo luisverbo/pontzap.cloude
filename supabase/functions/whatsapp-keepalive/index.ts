@@ -33,7 +33,9 @@ serve(async () => {
     const { data: recipients } = await db
       .from("notification_recipients")
       .select("whatsapp")
-      .eq("keep_window_open", true);
+      .eq("keep_window_open", true)
+      // Síndico nunca recebe o lembrete, mesmo que a opção tenha ficado marcada.
+      .or("is_location_admin.is.null,is_location_admin.eq.false");
     const phones = [...new Set((recipients || []).map((r: any) => formatPhoneNumber(String(r.whatsapp || ""))))]
       .filter((p) => p.length >= 12);
     if (!phones.length) return new Response(JSON.stringify({ reminded: 0 }), { status: 200 });

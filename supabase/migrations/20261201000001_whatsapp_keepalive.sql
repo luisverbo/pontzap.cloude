@@ -28,3 +28,12 @@ SELECT cron.schedule(
   );
   $$
 );
+
+-- Síndico NUNCA recebe o lembrete de economia (só supervisores).
+UPDATE public.notification_recipients SET keep_window_open = false
+ WHERE keep_window_open AND COALESCE(is_location_admin, false);
+
+ALTER TABLE public.notification_recipients DROP CONSTRAINT IF EXISTS keepalive_not_for_sindico;
+ALTER TABLE public.notification_recipients
+  ADD CONSTRAINT keepalive_not_for_sindico
+  CHECK (NOT (keep_window_open AND COALESCE(is_location_admin, false)));

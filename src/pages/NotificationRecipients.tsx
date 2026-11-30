@@ -156,7 +156,8 @@ export default function NotificationRecipients() {
         scope_type: formData.scope_type,
         scope_id: formData.scope_type === 'location' ? formData.scope_id : null,
         is_location_admin: formData.is_location_admin,
-        keep_window_open: formData.keep_window_open,
+        // Síndico nunca recebe o lembrete de economia.
+        keep_window_open: formData.is_location_admin ? false : formData.keep_window_open,
       } as any;
 
       if (editingRecipient) {
@@ -349,7 +350,8 @@ export default function NotificationRecipients() {
                         setFormData({ 
                           ...formData, 
                           is_location_admin: checked as boolean,
-                          receives_alerts: checked ? false : formData.receives_alerts 
+                          receives_alerts: checked ? false : formData.receives_alerts,
+                          keep_window_open: checked ? false : formData.keep_window_open,
                         })
                       }
                     />
@@ -404,7 +406,9 @@ export default function NotificationRecipients() {
                   </div>
                 </div>
 
-                {/* Economia na API oficial: lembrete antes da janela de 24 h fechar */}
+                {/* Economia na API oficial: lembrete antes da janela de 24 h fechar.
+                    Só para supervisores — síndico nunca recebe. */}
+                {!formData.is_location_admin && (
                 <div className="space-y-2 p-3 rounded-lg bg-primary/5 border border-primary/20">
                   <div className="flex items-center space-x-2">
                     <Checkbox
@@ -422,6 +426,7 @@ export default function NotificationRecipients() {
                     saindo de graça. Se esquecer, os alertas chegam do mesmo jeito (pelo template pago).
                   </p>
                 </div>
+                )}
 
                 <Button className="w-full" onClick={handleSaveRecipient} disabled={saving}>
                   {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
@@ -494,7 +499,7 @@ export default function NotificationRecipients() {
                     <p className="text-xs text-muted-foreground">
                       {getScopeLabel(recipient)}
                     </p>
-                    {(recipient as any).keep_window_open && (
+                    {(recipient as any).keep_window_open && !isLocationAdmin(recipient) && (
                       <span className="inline-flex px-2 py-0.5 rounded text-xs bg-success/15 text-success font-medium">
                         Janela 24 h
                       </span>
