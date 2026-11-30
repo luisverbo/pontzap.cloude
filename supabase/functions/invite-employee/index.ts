@@ -193,7 +193,7 @@ serve(async (req: Request): Promise<Response> => {
       // Check if employee record already exists for this user
       const { data: existingEmployee, error: empCheckError } = await supabaseAdmin
         .from("employees")
-        .select("id")
+        .select("id, company_id, is_active")
         .eq("user_id", userId)
         .maybeSingle();
 
@@ -203,7 +203,24 @@ serve(async (req: Request): Promise<Response> => {
       }
 
       if (existingEmployee) {
-        throw new Error("Este funcionário já está cadastrado no sistema");
+        // Diz ONDE ele está: "já cadastrado" sozinho fazia parecer que o
+        // funcionário tinha sumido quando, na verdade, estava em outra empresa.
+        if (existingEmployee.company_id === resolvedCompanyId) {
+          throw new Error(
+            existingEmployee.is_active
+              ? "Este e-mail já é de um funcionário desta empresa."
+              : "Este e-mail é de um funcionário desta empresa que está INATIVO. Reative-o em vez de cadastrar de novo.",
+          );
+        }
+        const { data: otherCompany } = await supabaseAdmin
+          .from("companies")
+          .select("name")
+          .eq("id", existingEmployee.company_id)
+          .maybeSingle();
+        throw new Error(
+          `Este e-mail já está cadastrado como funcionário em outra empresa${otherCompany?.name ? ` (${otherCompany.name})` : ""}. ` +
+          "Use outro e-mail ou peça ao suporte para transferir o cadastro.",
+        );
       }
 
       // Update the user's password and metadata
