@@ -13,7 +13,7 @@ export default defineConfig(() => ({
     react(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["pwa-icon-512.png", "pwa-icon-192.png", "logo-pontzap.png"],
+      includeAssets: ["pwa-icon-512.png", "pwa-icon-192.png", "pwa-maskable-512.png", "apple-touch-icon.png", "favicon.png", "logo-pontzap.png"],
       manifest: false, // We use our own manifest.json
       workbox: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024, // 5MB

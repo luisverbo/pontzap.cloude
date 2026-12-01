@@ -71,16 +71,12 @@ jobs:
           cat "$MANIFEST"
           grep -q 'android.permission.CAMERA' "$MANIFEST" || { echo "ERRO: patch de permissões não aplicado"; exit 1; }
 
-      - name: Prepare splash source (2732x2732, logo centered on brand green)
-        continue-on-error: true
-        run: |
-          sudo apt-get install -y imagemagick >/dev/null 2>&1 || true
-          convert assets/icon.png -resize 900x900 -background '#2f5d47' -gravity center -extent 2732x2732 assets/splash.png
-          cp assets/splash.png assets/splash-dark.png
-
       - name: Generate app icons & splash
         continue-on-error: true
-        run: npx @capacitor/assets generate --android --iconBackgroundColor '#2f5d47' --iconBackgroundColorDark '#2f5d47' --splashBackgroundColor '#2f5d47' --splashBackgroundColorDark '#1e3d2f'
+        # assets/: icon-only.png (ícone inteiro), icon-foreground.png +
+        # icon-background.png (ícone adaptativo do Android), splash.png.
+        # Gerados por scripts/generate-icons.mjs.
+        run: npx @capacitor/assets generate --android --iconBackgroundColor '#0f766e' --iconBackgroundColorDark '#0f766e' --splashBackgroundColor '#0f766e' --splashBackgroundColorDark '#0b5f59'
 
       - name: Sync Capacitor
         run: npx cap sync android

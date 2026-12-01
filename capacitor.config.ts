@@ -7,7 +7,7 @@ const config: CapacitorConfig = {
   // Bundled assets are served locally (offline-capable). No remote server URL:
   // the whole employee app ships inside the APK.
   android: {
-    backgroundColor: '#2f5d47',
+    backgroundColor: '#0f766e',
     // Allow the WebView to use the device camera (selfie / QR) and mixed content
     allowMixedContent: false,
   },
@@ -15,7 +15,7 @@ const config: CapacitorConfig = {
     SplashScreen: {
       launchShowDuration: 1200,
       launchAutoHide: true,
-      backgroundColor: '#2f5d47',
+      backgroundColor: '#0f766e',
       androidScaleType: 'CENTER_CROP',
       showSpinner: false,
       splashFullScreen: true,
