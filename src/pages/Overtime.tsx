@@ -300,7 +300,8 @@ export default function Overtime() {
           if (mark === 'falta' || mark === 'folga') return { ...base, kind: mark };
           if (row) return { ...base, kind: 'trabalhado' as DayKind };
           if (mark === 'nada') return { ...base, kind: 'vazio' as DayKind };
-          if (holiday) return { ...base, kind: 'feriado' as DayKind };
+          // Feriado sem trabalho conta como folga (azul); feriado trabalhado já fica amarelo acima.
+          if (holiday) return { ...base, kind: 'folga' as DayKind };
           if (offSet.has(`${e.id}|${date}`)) return { ...base, kind: 'folga' as DayKind };
           if (flexible || date > today) return { ...base, kind: 'vazio' as DayKind };
           const dow = new Date(`${date}T12:00:00Z`).getUTCDay();
