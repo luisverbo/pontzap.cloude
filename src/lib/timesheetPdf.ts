@@ -94,9 +94,12 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
       header();
       y = tableHead(44);
     }
+    const worked = !!(r.entry || r.exit);
+    // Feriado sem trabalho = folga (azul), para ninguém achar que ele trabalhou no feriado.
+    const holidayOff = !!r.holiday && !worked && r.kind !== 'falta';
     const fill = r.kind === 'falta' ? [254, 215, 215]   // vermelho claro
-      : r.holiday ? [254, 240, 180]                         // amarelo
-        : r.kind === 'folga' ? [214, 232, 252]              // azul claro
+      : r.holiday && worked ? [254, 240, 180]               // amarelo (feriado trabalhado)
+        : r.kind === 'folga' || holidayOff ? [214, 232, 252] // azul claro
           : i % 2 === 1 ? [250, 250, 250] : null;
     if (fill) {
       doc.setFillColor(fill[0], fill[1], fill[2]);
@@ -120,10 +123,10 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
     }
     const dayTotal = r.normalMinutes + r.approvedOvertimeMinutes;
     doc.text(dayTotal ? formatMinutes(dayTotal) : '—', cols[8].x + 1, y);
-    const worked = !!(r.entry || r.exit);
     const tag = r.kind === 'falta' ? 'FALTA'
-      : r.holiday ? (worked ? `FERIADO (trabalhou): ${r.holiday}` : `FERIADO: ${r.holiday}`)
-        : r.kind === 'folga' ? 'FOLGA' : '';
+      : r.holiday && worked ? `FERIADO (trabalhou): ${r.holiday}`
+        : holidayOff ? `FOLGA (feriado: ${r.holiday})`
+          : r.kind === 'folga' ? 'FOLGA' : '';
     const obs = [tag, r.note].filter(Boolean).join(' · ');
     if (obs) {
       if (tag) doc.setFont('helvetica', 'bold');
@@ -173,7 +176,8 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
   const dd = (r: TimesheetDay) => `${r.date.slice(8, 10)}/${r.date.slice(5, 7)}`;
   const holidayWorked = rows.filter((r) => r.holiday && (r.entry || r.exit));
   const absences = rows.filter((r) => r.kind === 'falta');
-  const daysOff = rows.filter((r) => r.kind === 'folga');
+  const daysOff = rows.filter((r) => r.kind === 'folga'
+    || (r.holiday && !(r.entry || r.exit) && r.kind !== 'falta'));
   const workedDays = rows.filter((r) => r.entry || r.exit).length;
   const items: { label: string; count: number; detail: string; color: [number, number, number] }[] = [
     { label: 'Dias trabalhados', count: workedDays, detail: '', color: [15, 118, 110] },
