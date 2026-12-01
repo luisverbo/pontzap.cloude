@@ -61,6 +61,18 @@ export default function MyHistory() {
   const [filterPeriod, setFilterPeriod] = useState<FilterPeriod>('month');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
+  // Só aplica a data quando estiver completa (não recarrega a cada número do ano).
+  const [appliedStart, setAppliedStart] = useState('');
+  const [appliedEnd, setAppliedEnd] = useState('');
+  const [initialized, setInitialized] = useState(false);
+  useEffect(() => {
+    const ok = (v: string) => v === '' || (/^\d{4}-\d{2}-\d{2}$/.test(v) && Number(v.slice(0, 4)) >= 2000);
+    const t = setTimeout(() => {
+      if (ok(customStart)) setAppliedStart(customStart);
+      if (ok(customEnd)) setAppliedEnd(customEnd);
+    }, 700);
+    return () => clearTimeout(t);
+  }, [customStart, customEnd]);
   const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set());
 
   const [fixedScheduleByDow, setFixedScheduleByDow] = useState<
@@ -232,8 +244,8 @@ export default function MyHistory() {
         return { start: startOfMonth(now), end: endOfMonth(now) };
       case 'custom':
         return {
-          start: customStart ? startOfDay(parseISO(customStart)) : startOfMonth(now),
-          end: customEnd ? endOfDay(parseISO(customEnd)) : endOfMonth(now),
+          start: appliedStart ? startOfDay(parseISO(appliedStart)) : startOfMonth(now),
+          end: appliedEnd ? endOfDay(parseISO(appliedEnd)) : endOfMonth(now),
         };
     }
   };
@@ -332,11 +344,12 @@ export default function MyHistory() {
         toast.error('Erro ao carregar dados');
       } finally {
         setLoading(false);
+        setInitialized(true);
       }
     };
 
     fetchData();
-  }, [user, filterPeriod, customStart, customEnd]);
+  }, [user, filterPeriod, appliedStart, appliedEnd]);
 
   const getLocationName = (locationId: string) => {
     return locations.find(l => l.id === locationId)?.name || 'Local desconhecido';
@@ -457,7 +470,7 @@ export default function MyHistory() {
   const stats = calculateTotalHours();
   const dayGroups = groupRecordsByDay();
 
-  if (loading) {
+  if (loading && !initialized) {
     return (
       <MainLayout>
         <div className="flex items-center justify-center h-64">

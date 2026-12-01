@@ -70,6 +70,19 @@ export default function EmployeeHistory() {
   const [filterPeriod, setFilterPeriod] = useState<FilterPeriod>('month');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
+  // Datas "aplicadas": só mudam quando a data digitada está completa e
+  // válida, e depois de uma pausa — digitar o ano não recarrega a cada número.
+  const [appliedStart, setAppliedStart] = useState('');
+  const [appliedEnd, setAppliedEnd] = useState('');
+  const [initialized, setInitialized] = useState(false);
+  const isCompleteDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && Number(v.slice(0, 4)) >= 2000;
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (customStart === '' || isCompleteDate(customStart)) setAppliedStart(customStart);
+      if (customEnd === '' || isCompleteDate(customEnd)) setAppliedEnd(customEnd);
+    }, 700);
+    return () => clearTimeout(t);
+  }, [customStart, customEnd]);
   const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set());
   const [showManualDialog, setShowManualDialog] = useState(false);
 
@@ -96,8 +109,8 @@ export default function EmployeeHistory() {
         return { start: startOfMonth(now), end: endOfMonth(now) };
       case 'custom':
         return {
-          start: customStart ? startOfDay(parseISO(customStart)) : startOfMonth(now),
-          end: customEnd ? endOfDay(parseISO(customEnd)) : endOfMonth(now),
+          start: appliedStart ? startOfDay(parseISO(appliedStart)) : startOfMonth(now),
+          end: appliedEnd ? endOfDay(parseISO(appliedEnd)) : endOfMonth(now),
         };
     }
   };
@@ -214,11 +227,12 @@ export default function EmployeeHistory() {
         toast.error('Erro ao carregar dados');
       } finally {
         setLoading(false);
+        setInitialized(true);
       }
     };
 
     fetchData();
-  }, [employeeId, filterPeriod, customStart, customEnd]);
+  }, [employeeId, filterPeriod, appliedStart, appliedEnd]);
 
   const getLocationName = (locationId: string) => {
     return locations.find(l => l.id === locationId)?.name || 'Local desconhecido';
@@ -393,7 +407,9 @@ export default function EmployeeHistory() {
   const stats = calculateTotalHours();
   const dayGroups = groupRecordsByDay();
 
-  if (loading) {
+  // Tela inteira de "carregando" só na primeira vez; depois a página fica
+  // na tela (senão o campo de data some enquanto você digita).
+  if (loading && !initialized) {
     return (
       <MainLayout>
         <div className="flex items-center justify-center h-64">
@@ -513,6 +529,7 @@ export default function EmployeeHistory() {
                 </Select>
               </div>
 
+              {loading && <Loader2 className="h-5 w-5 animate-spin text-primary mb-2" />}
               {filterPeriod === 'custom' && (
                 <>
                   <div className="space-y-2">
