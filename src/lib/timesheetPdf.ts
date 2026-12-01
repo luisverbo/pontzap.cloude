@@ -173,7 +173,9 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
   const holidayWorked = rows.filter((r) => r.holiday && (r.entry || r.exit));
   const absences = rows.filter((r) => r.kind === 'falta');
   const daysOff = rows.filter((r) => r.kind === 'folga');
+  const workedDays = rows.filter((r) => r.entry || r.exit).length;
   const lines: { label: string; text: string; color: [number, number, number] }[] = [];
+  lines.push({ label: `Dias trabalhados no mês: ${workedDays}`, color: [15, 118, 110], text: '' });
   if (holidayWorked.length) lines.push({ label: `Trabalho em feriado: ${holidayWorked.length} dia(s)`, color: [180, 120, 0],
     text: holidayWorked.map((r) => `${dd(r)} (${r.holiday}) — ${formatMinutes(r.normalMinutes + r.approvedOvertimeMinutes)}`).join('   ·   ') });
   if (absences.length) lines.push({ label: `Faltas: ${absences.length} dia(s)`, color: [190, 30, 30],
@@ -189,6 +191,7 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
     doc.setTextColor(0);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
+    if (!l.text) { y += 6; continue; }
     const wrapped = doc.splitTextToSize(l.text, W - 28);
     doc.text(wrapped, 14, y + 4.5);
     y += 6 + wrapped.length * 4;
