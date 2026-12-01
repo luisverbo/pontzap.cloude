@@ -30,8 +30,17 @@ interface Config {
   tolerance_minutes: number;
   accountant_name: string;
   accountant_whatsapp: string;
+  /** Jornada própria de um mês: { "2026-11": { weekly_hours: 44, daily_minutes: 480 } } */
+  month_rules: Record<string, { weekly_hours: number; daily_minutes: number }>;
 }
-const DEFAULT_CONFIG: Config = { weekly_hours: 42, work_days: 5, tolerance_minutes: 15, accountant_name: '', accountant_whatsapp: '' };
+const DEFAULT_CONFIG: Config = { weekly_hours: 42, work_days: 5, tolerance_minutes: 15, accountant_name: '', accountant_whatsapp: '', month_rules: {} };
+
+/** Jornada que vale no mês (a do mês, se houver; senão a padrão). */
+const monthJourney = (cfg: Config, month: string) => {
+  const r = cfg.month_rules?.[month];
+  if (r) return { weekly: Number(r.weekly_hours), daily: Number(r.daily_minutes), custom: true };
+  return { weekly: Number(cfg.weekly_hours), daily: dailyJourney(Number(cfg.weekly_hours), Number(cfg.work_days)), custom: false };
+};
 
 interface Review {
   employee_id: string;
@@ -130,12 +139,14 @@ export default function Overtime() {
   const [holidayName, setHolidayName] = useState('');
   const [sheetByEmployee, setSheetByEmployee] = useState<Record<string, SheetDay[]>>({});
   const [markFor, setMarkFor] = useState<{ employeeId: string; name: string; day: SheetDay } | null>(null);
-  const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
+  const [preview, setPreview] = useState<{ url: string; name: string; pending: number; pendingMinutes: number } | null>(null);
   const [sendOpen, setSendOpen] = useState(false);
   const [sendSelection, setSendSelection] = useState<Set<string>>(new Set());
 
   const team = useMemo(() => employees.filter((e) => e.is_active), [employees]);
-  const journey = dailyJourney(Number(config.weekly_hours), Number(config.work_days));
+  const mj = monthJourney(config, month);
+  const journey = mj.daily;
+  const [mjForm, setMjForm] = useState<{ weekly: string; daily: string } | null>(null);
 
   // ------------------------------------------------------------- carga
   const load = useCallback(async () => {
@@ -152,9 +163,9 @@ export default function Overtime() {
         supabase.from('overtime_config' as any).select('*').eq('company_id', cid).maybeSingle(),
       ]);
       setCompanyInfo({ name: (comp as any)?.name || '', cnpj: (comp as any)?.cnpj || null });
-      const cfg: Config = cfgRow ? { ...DEFAULT_CONFIG, ...(cfgRow as any), accountant_name: (cfgRow as any).accountant_name || '', accountant_whatsapp: (cfgRow as any).accountant_whatsapp || '' } : DEFAULT_CONFIG;
+      const cfg: Config = cfgRow ? { ...DEFAULT_CONFIG, ...(cfgRow as any), accountant_name: (cfgRow as any).accountant_name || '', accountant_whatsapp: (cfgRow as any).accountant_whatsapp || '', month_rules: (cfgRow as any).month_rules || {} } : DEFAULT_CONFIG;
       setConfig(cfg);
-      const J = dailyJourney(Number(cfg.weekly_hours), Number(cfg.work_days));
+      const J = monthJourney(cfg, month).daily;
 
       const ids = team.map((e) => e.id);
       const [y, m] = month.split('-').map(Number);
@@ -378,6 +389,36 @@ export default function Overtime() {
     await load();
   };
 
+  // ------------------------------------------------------------- jornada do mês
+  const saveMonthJourney = async (clear = false) => {
+    if (!companyId || !mjForm) return;
+    const weekly = Number(mjForm.weekly.replace(',', '.'));
+    const [h, m] = mjForm.daily.split(':').map((x) => parseInt(x || '0', 10));
+    const daily = (h || 0) * 60 + (m || 0);
+    if (!clear && (!weekly || weekly > 60 || daily < 60 || daily > 720)) { toast.error('Confira as horas (ex.: 44 e 8:00).'); return; }
+    setBusy('mj');
+    try {
+      const rules = { ...(config.month_rules || {}) };
+      if (clear) delete rules[month]; else rules[month] = { weekly_hours: weekly, daily_minutes: daily };
+      const { error } = await supabase.from('overtime_config' as any).upsert({
+        company_id: companyId,
+        weekly_hours: Number(config.weekly_hours), work_days: Number(config.work_days),
+        tolerance_minutes: Number(config.tolerance_minutes),
+        accountant_name: config.accountant_name || null,
+        accountant_whatsapp: config.accountant_whatsapp || null,
+        month_rules: rules, updated_at: new Date().toISOString(),
+      } as any, { onConflict: 'company_id' });
+      if (error) throw error;
+      toast.success(clear ? 'Este mês voltou para a jornada padrão.' : `Jornada de ${MONTHS[Number(month.slice(5)) - 1]} salva. Recalculando…`);
+      setMjForm(null);
+      await load();
+    } catch (e: any) {
+      toast.error(`Erro: ${e?.message || 'desconhecido'}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   // ------------------------------------------------------------- falta / folga
   const saveMark = async (kind: 'falta' | 'folga' | 'nada' | null) => {
     if (!markFor) return;
@@ -411,7 +452,7 @@ export default function Overtime() {
       employeeName: e.profile?.name || 'Funcionário',
       cpf: (e as any).cpf, pis: (e as any).pis, position: (e as any).position,
       month,
-      journeyLabel: `${config.weekly_hours}h semanais (${formatMinutes(journey)} por dia)`,
+      journeyLabel: `${mj.weekly}h semanais (${formatMinutes(journey)} por dia)`,
       days: sheet.map(({ date, row: r, kind, holiday }) => ({
         date,
         entry: r?.punches.entry, lunchOut: r?.punches.lunchOut, lunchIn: r?.punches.lunchIn, exit: r?.punches.exit,
@@ -429,7 +470,9 @@ export default function Overtime() {
   const openPreview = (e: EmployeeWithProfile) => {
     if (preview) URL.revokeObjectURL(preview.url);
     const url = URL.createObjectURL(buildPdfFor(e));
-    setPreview({ url, name: e.profile?.name || 'Funcionário' });
+    const pend = (rowsByEmployee[e.id] || []).filter(isPending);
+    setPreview({ url, name: e.profile?.name || 'Funcionário', pending: pend.length,
+      pendingMinutes: pend.reduce((t, r) => t + r.result.contractMinutes + r.result.extraMinutes, 0) });
   };
 
   const approvedTotal = (rows: DayRow[]) =>
@@ -589,7 +632,33 @@ export default function Overtime() {
         <Card className="border-primary/30 bg-primary/5">
           <CardContent className="p-4 text-sm space-y-1">
             <p>
-              Jornada: <strong>{config.weekly_hours}h ÷ {config.work_days} dias = {formatMinutes(journey)} por dia</strong>.
+              Jornada de <strong className="capitalize">{monthLabel(month)}</strong>:{' '}
+              <strong>{mj.weekly}h semanais = {formatMinutes(journey)} por dia</strong>
+              {mj.custom ? ' (própria deste mês)' : ''}.{' '}
+              <button type="button" className="text-primary underline"
+                onClick={() => setMjForm({ weekly: String(mj.weekly), daily: formatMinutes(journey).replace('h', ':') })}>
+                mudar a jornada deste mês
+              </button>
+            </p>
+            {mjForm && (
+              <div className="flex flex-wrap items-end gap-2 py-2">
+                <div className="space-y-1">
+                  <Label className="text-xs">Horas por semana</Label>
+                  <Input className="w-24 h-9" value={mjForm.weekly} onChange={(ev) => setMjForm({ ...mjForm, weekly: ev.target.value })} />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Jornada por dia (hh:mm)</Label>
+                  <Input className="w-28 h-9" value={mjForm.daily} onChange={(ev) => setMjForm({ ...mjForm, daily: ev.target.value })} placeholder="8:00" />
+                </div>
+                <Button size="sm" onClick={() => saveMonthJourney()} disabled={busy === 'mj'}>Salvar para este mês</Button>
+                {mj.custom && <Button size="sm" variant="ghost" onClick={() => saveMonthJourney(true)} disabled={busy === 'mj'}>Voltar ao padrão</Button>}
+                <Button size="sm" variant="ghost" onClick={() => setMjForm(null)}>Cancelar</Button>
+                <p className="w-full text-xs text-muted-foreground">
+                  Ex.: 44h semanais → 8:00 por dia (8h às 17h com 1h de almoço). 42h → 8:24 por dia.
+                </p>
+              </div>
+            )}
+            <p>
               Dentro do horário-base conta minuto a minuto; depois dele, só hora cheia (tolerância de {config.tolerance_minutes} min).
             </p>
             <p className="text-muted-foreground">
@@ -860,6 +929,12 @@ export default function Overtime() {
           </DialogHeader>
           {preview && (
             <div className="space-y-2">
+              {preview.pending > 0 && (
+                <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-3 text-sm">
+                  ⚠️ <strong>{preview.pending} dia(s) com hora extra ainda não aprovados</strong> ({formatMinutes(preview.pendingMinutes)}).
+                  Hora extra só entra na folha depois de aprovada. Feche esta prévia e clique em <strong>Aprovar pendentes</strong>.
+                </div>
+              )}
               <iframe src={preview.url} title="Prévia da folha" className="w-full h-[70vh] rounded border" />
               <p className="text-xs text-muted-foreground">
                 É assim que a contadora vai receber. Não apareceu?{' '}
