@@ -11,8 +11,10 @@ export interface TimesheetDay {
   normalMinutes: number;
   /** Só o que o admin APROVOU (é o que a contadora paga como extra). */
   approvedOvertimeMinutes: number;
-  /** Nome do feriado — o dia aparece marcado como trabalho em feriado. */
+  /** Nome do feriado — o dia aparece destacado como feriado. */
   holiday?: string;
+  /** Falta ou folga (marcada pelo admin ou pela escala). */
+  kind?: 'falta' | 'folga';
   note?: string;
 }
 
@@ -92,11 +94,12 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
       header();
       y = tableHead(44);
     }
-    if (r.holiday) {
-      doc.setFillColor(254, 243, 199); // amarelo claro: dia de feriado
-      doc.rect(14, y - 4, W - 28, 5.5, 'F');
-    } else if (i % 2 === 1) {
-      doc.setFillColor(250, 250, 250);
+    const fill = r.kind === 'falta' ? [254, 215, 215]   // vermelho claro
+      : r.holiday ? [254, 240, 180]                         // amarelo
+        : r.kind === 'folga' ? [214, 232, 252]              // azul claro
+          : i % 2 === 1 ? [250, 250, 250] : null;
+    if (fill) {
+      doc.setFillColor(fill[0], fill[1], fill[2]);
       doc.rect(14, y - 4, W - 28, 5.5, 'F');
     }
     const wd = new Date(`${r.date}T12:00:00Z`).getUTCDay();
@@ -117,10 +120,17 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
     }
     const dayTotal = r.normalMinutes + r.approvedOvertimeMinutes;
     doc.text(dayTotal ? formatMinutes(dayTotal) : '—', cols[8].x + 1, y);
-    const obs = [r.holiday && `FERIADO: ${r.holiday}`, r.note].filter(Boolean).join(' · ');
+    const worked = !!(r.entry || r.exit);
+    const tag = r.kind === 'falta' ? 'FALTA'
+      : r.holiday ? (worked ? `FERIADO (trabalhou): ${r.holiday}` : `FERIADO: ${r.holiday}`)
+        : r.kind === 'folga' ? 'FOLGA' : '';
+    const obs = [tag, r.note].filter(Boolean).join(' · ');
     if (obs) {
-      if (r.holiday) doc.setFont('helvetica', 'bold');
-      doc.text(obs.slice(0, 44), cols[9].x + 1, y);
+      if (tag) doc.setFont('helvetica', 'bold');
+      let txt = obs;
+      const maxW = W - 15 - (cols[9].x + 1);
+      while (txt.length > 4 && doc.getTextWidth(txt) > maxW) txt = txt.slice(0, -1);
+      doc.text(txt === obs ? txt : `${txt.slice(0, -1)}…`, cols[9].x + 1, y);
       doc.setFont('helvetica', 'normal');
     }
     totalNormal += r.normalMinutes;
@@ -158,16 +168,30 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
   doc.text(formatMinutes(totalNormal + totalOvertime), 112, y + 13);
   y += 24;
 
-  const holidayDays = rows.filter((r) => r.holiday);
-  if (holidayDays.length) {
+  // Resumo de ocorrências do mês (feriado trabalhado, faltas, folgas)
+  const dd = (r: TimesheetDay) => `${r.date.slice(8, 10)}/${r.date.slice(5, 7)}`;
+  const holidayWorked = rows.filter((r) => r.holiday && (r.entry || r.exit));
+  const absences = rows.filter((r) => r.kind === 'falta');
+  const daysOff = rows.filter((r) => r.kind === 'folga');
+  const lines: { label: string; text: string; color: [number, number, number] }[] = [];
+  if (holidayWorked.length) lines.push({ label: `Trabalho em feriado: ${holidayWorked.length} dia(s)`, color: [180, 120, 0],
+    text: holidayWorked.map((r) => `${dd(r)} (${r.holiday}) — ${formatMinutes(r.normalMinutes + r.approvedOvertimeMinutes)}`).join('   ·   ') });
+  if (absences.length) lines.push({ label: `Faltas: ${absences.length} dia(s)`, color: [190, 30, 30],
+    text: absences.map(dd).join(', ') });
+  if (daysOff.length) lines.push({ label: `Folgas: ${daysOff.length} dia(s)`, color: [30, 90, 170],
+    text: daysOff.map(dd).join(', ') });
+  for (const l of lines) {
+    if (y > H - 30) { doc.addPage(); header(); y = 50; }
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.text(`Trabalho em feriado: ${holidayDays.length} dia(s)`, 14, y);
+    doc.setTextColor(l.color[0], l.color[1], l.color[2]);
+    doc.text(l.label, 14, y);
+    doc.setTextColor(0);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
-    const list = holidayDays.map((r) => `${r.date.slice(8, 10)}/${r.date.slice(5, 7)} (${r.holiday}) — ${formatMinutes(r.normalMinutes + r.approvedOvertimeMinutes)}`).join('   ·   ');
-    doc.text(doc.splitTextToSize(list, W - 28), 14, y + 5);
-    y += 12;
+    const wrapped = doc.splitTextToSize(l.text, W - 28);
+    doc.text(wrapped, 14, y + 4.5);
+    y += 6 + wrapped.length * 4;
   }
 
   // Assinaturas

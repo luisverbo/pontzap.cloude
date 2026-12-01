@@ -313,11 +313,6 @@ export default function EspelhoPonto() {
           observations = dayRecords.length > 0 ? `${feriado} | Trabalhado` : feriado;
         }
 
-        // Check for manual records
-        const hasManual = dayRecords.some(r => r.is_manual);
-        if (hasManual) {
-          observations = observations ? `${observations} | Manual` : 'Registro manual';
-        }
         
         return {
           date: format(day, 'dd/MM/yyyy'),

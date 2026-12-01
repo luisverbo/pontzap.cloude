@@ -65,6 +65,24 @@ interface DayRow {
   holiday?: string;
 }
 
+type DayKind = 'trabalhado' | 'falta' | 'folga' | 'feriado' | 'vazio';
+interface SheetDay {
+  date: string;
+  row?: DayRow;            // dia com batida
+  kind: DayKind;
+  holiday?: string;
+  /** Marcação manual do admin (falta/folga/nada). */
+  mark?: 'falta' | 'folga' | 'nada';
+}
+
+const DAY_STYLE: Record<DayKind, { label: string; short: string; cls: string }> = {
+  trabalhado: { label: 'Trabalhou', short: 'ok', cls: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-950/40 dark:border-emerald-900' },
+  falta: { label: 'Falta', short: 'falta', cls: 'bg-red-100 border-red-300 text-red-800 dark:bg-red-950/60 dark:border-red-900 dark:text-red-200' },
+  folga: { label: 'Folga', short: 'folga', cls: 'bg-sky-100 border-sky-300 text-sky-800 dark:bg-sky-950/60 dark:border-sky-900 dark:text-sky-200' },
+  feriado: { label: 'Feriado', short: 'feriado', cls: 'bg-amber-100 border-amber-300 text-amber-900 dark:bg-amber-950/60 dark:border-amber-900 dark:text-amber-200' },
+  vazio: { label: 'Sem marcação', short: '—', cls: 'bg-background border-border text-muted-foreground' },
+};
+
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
   'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const WD = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
@@ -110,6 +128,9 @@ export default function Overtime() {
   const [holidays, setHolidays] = useState<Map<string, string>>(new Map());
   const [holidayFor, setHolidayFor] = useState<string | null>(null); // data sendo marcada
   const [holidayName, setHolidayName] = useState('');
+  const [sheetByEmployee, setSheetByEmployee] = useState<Record<string, SheetDay[]>>({});
+  const [markFor, setMarkFor] = useState<{ employeeId: string; name: string; day: SheetDay } | null>(null);
+  const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
   const [sendOpen, setSendOpen] = useState(false);
   const [sendSelection, setSendSelection] = useState<Set<string>>(new Set());
 
@@ -153,6 +174,13 @@ export default function Overtime() {
       ]);
       const { data: hols } = await supabase.from('holidays' as any).select('date, name, company_id')
         .gte('date', first).lte('date', last);
+      const { data: marks } = await supabase.from('timesheet_day_marks' as any).select('employee_id, date, kind')
+        .in('employee_id', ids).gte('date', first).lte('date', last);
+      const markMap = new Map((marks || []).map((k: any) => [`${k.employee_id}|${k.date}`, k.kind as SheetDay['mark']]));
+      const today = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+      const allDates: string[] = [];
+      for (let d = 1; d <= Number(last.slice(8, 10)); d++) allDates.push(`${month}-${String(d).padStart(2, '0')}`);
+      const sheets: Record<string, SheetDay[]> = {};
       const holidayByDate = new Map<string, string>();
       (hols || []).filter((h: any) => !h.company_id || h.company_id === cid)
         .forEach((h: any) => holidayByDate.set(h.date, h.name));
@@ -202,8 +230,32 @@ export default function Overtime() {
           rows.push({ date, schedule, punches, result, review, stale, holiday: holidayByDate.get(date) });
         }
         out[e.id] = rows;
+
+        // Todos os dias do mês, com falta/folga/feriado destacados.
+        const rowByDate = new Map(rows.map((r) => [r.date, r]));
+        const empFixed = (fixed || []).filter((f: any) => f.employee_id === e.id);
+        const flexible = !!(e as any).flexible_schedule;
+        sheets[e.id] = allDates.map((date) => {
+          const row = rowByDate.get(date);
+          const holiday = holidayByDate.get(date);
+          const mark = markMap.get(`${e.id}|${date}`);
+          const base = { date, row, holiday, mark };
+          if (mark === 'falta' || mark === 'folga') return { ...base, kind: mark };
+          if (row) return { ...base, kind: 'trabalhado' as DayKind };
+          if (mark === 'nada') return { ...base, kind: 'vazio' as DayKind };
+          if (holiday) return { ...base, kind: 'feriado' as DayKind };
+          if (offSet.has(`${e.id}|${date}`)) return { ...base, kind: 'folga' as DayKind };
+          if (flexible || date > today) return { ...base, kind: 'vazio' as DayKind };
+          const dow = new Date(`${date}T12:00:00Z`).getUTCDay();
+          const pun = (punctual || []).some((p: any) => p.employee_id === e.id && p.date === date);
+          const fx = empFixed.find((f: any) => f.day_of_week === dow);
+          if (pun || fx?.works) return { ...base, kind: 'falta' as DayKind };
+          if (empFixed.length && fx && !fx.works) return { ...base, kind: 'folga' as DayKind };
+          return { ...base, kind: 'vazio' as DayKind };
+        });
       }
       setRowsByEmployee(out);
+      setSheetByEmployee(sheets);
       setClosings(Object.fromEntries((closed || []).map((c: any) => [c.employee_id, c as Closing])));
     } catch (err) {
       console.error(err);
@@ -326,7 +378,60 @@ export default function Overtime() {
     await load();
   };
 
+  // ------------------------------------------------------------- falta / folga
+  const saveMark = async (kind: 'falta' | 'folga' | 'nada' | null) => {
+    if (!markFor) return;
+    setBusy('mark');
+    try {
+      const { employeeId, day } = markFor;
+      if (kind === null) {
+        const { error } = await supabase.from('timesheet_day_marks' as any).delete()
+          .eq('employee_id', employeeId).eq('date', day.date);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('timesheet_day_marks' as any)
+          .upsert({ employee_id: employeeId, date: day.date, kind } as any, { onConflict: 'employee_id,date' });
+        if (error) throw error;
+      }
+      setMarkFor(null);
+      await load();
+    } catch (e: any) {
+      toast.error(`Erro: ${e?.message || 'desconhecido'}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   // ------------------------------------------------------------- folha
+  const buildPdfFor = (e: EmployeeWithProfile) => {
+    const sheet = sheetByEmployee[e.id] || [];
+    return buildTimesheetPdf({
+      companyName: companyInfo.name,
+      companyCnpj: companyInfo.cnpj,
+      employeeName: e.profile?.name || 'Funcionário',
+      cpf: (e as any).cpf, pis: (e as any).pis, position: (e as any).position,
+      month,
+      journeyLabel: `${config.weekly_hours}h semanais (${formatMinutes(journey)} por dia)`,
+      days: sheet.map(({ date, row: r, kind, holiday }) => ({
+        date,
+        entry: r?.punches.entry, lunchOut: r?.punches.lunchOut, lunchIn: r?.punches.lunchIn, exit: r?.punches.exit,
+        // Horas normais = trabalhado até a jornada do dia; o que passou disso
+        // só entra se aprovado (coluna de horas extras).
+        normalMinutes: r ? Math.min(r.result.workedMinutes, journey) : 0,
+        approvedOvertimeMinutes: r?.review?.status === 'approved' && !r.stale ? r.review.approved_minutes : 0,
+        holiday,
+        kind: kind === 'falta' || kind === 'folga' ? kind : undefined,
+        note: r?.result.status === 'incomplete' ? 'Batida incompleta' : undefined,
+      })),
+    });
+  };
+
+  const openPreview = (e: EmployeeWithProfile) => {
+    if (preview) URL.revokeObjectURL(preview.url);
+    const url = URL.createObjectURL(buildPdfFor(e));
+    setPreview({ url, name: e.profile?.name || 'Funcionário' });
+  };
+
   const approvedTotal = (rows: DayRow[]) =>
     rows.reduce((s, r) => s + (r.review?.status === 'approved' && !r.stale ? r.review.approved_minutes : 0), 0);
 
@@ -336,24 +441,7 @@ export default function Overtime() {
     setBusy(`close|${e.id}`);
     try {
       const total = approvedTotal(rows);
-      const blob = buildTimesheetPdf({
-        companyName: companyInfo.name,
-        companyCnpj: companyInfo.cnpj,
-        employeeName: e.profile?.name || 'Funcionário',
-        cpf: (e as any).cpf, pis: (e as any).pis, position: (e as any).position,
-        month,
-        journeyLabel: `${config.weekly_hours}h semanais (${formatMinutes(journey)} por dia)`,
-        days: rows.map((r) => ({
-          date: r.date,
-          entry: r.punches.entry, lunchOut: r.punches.lunchOut, lunchIn: r.punches.lunchIn, exit: r.punches.exit,
-          // Horas normais = trabalhado até a jornada do dia; o que passou disso
-          // só entra se aprovado (coluna de horas extras).
-          normalMinutes: Math.min(r.result.workedMinutes, journey),
-          approvedOvertimeMinutes: r.review?.status === 'approved' && !r.stale ? r.review.approved_minutes : 0,
-          holiday: r.holiday,
-          note: r.result.status === 'incomplete' ? 'Batida incompleta' : r.result.status === 'no_schedule' ? 'Dia sem escala' : undefined,
-        })),
-      });
+      const blob = buildPdfFor(e);
       const firstName = (e.profile?.name || 'funcionario').split(' ')[0].toLowerCase().normalize('NFD').replace(/[^a-z]/g, '');
       const path = `${companyId}/${month}/${firstName}-${e.id.slice(0, 8)}-${randomToken().slice(0, 8)}.pdf`;
       const { error: upErr } = await supabase.storage.from('timesheets').upload(path, blob, { contentType: 'application/pdf' });
@@ -553,8 +641,36 @@ export default function Overtime() {
                           <Button size="sm" variant="outline" onClick={() => { setHolidayFor(`${month}-01`); setHolidayName(''); }}>
                             🎌 Marcar um dia como feriado
                           </Button>
+
+                          {/* Todos os dias do mês — clique para marcar falta ou folga */}
+                          <div>
+                            <p className="text-xs text-muted-foreground mb-1.5">
+                              Dias do mês — <strong>clique num dia</strong> para marcar falta ou folga.
+                            </p>
+                            <div className="grid grid-cols-7 gap-1 max-w-md">
+                              {WD.map((w) => <div key={w} className="text-[10px] text-center text-muted-foreground">{w}</div>)}
+                              {Array.from({ length: new Date(`${month}-01T12:00:00Z`).getUTCDay() }).map((_, i) => <div key={`b${i}`} />)}
+                              {(sheetByEmployee[e.id] || []).map((d) => {
+                                const st = DAY_STYLE[d.kind === 'trabalhado' && d.holiday ? 'feriado' : d.kind];
+                                return (
+                                  <button key={d.date} type="button"
+                                    onClick={() => setMarkFor({ employeeId: e.id, name: e.profile?.name || '', day: d })}
+                                    title={d.holiday || st.label}
+                                    className={`rounded-md border px-0.5 py-1 text-center leading-tight hover:ring-2 hover:ring-primary ${st.cls}`}>
+                                    <span className="block text-xs font-semibold">{Number(d.date.slice(8))}</span>
+                                    <span className="block text-[9px]">{d.kind === 'trabalhado' && d.holiday ? 'feriado ✓' : st.short}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div className="flex flex-wrap gap-2 mt-2 text-[11px]">
+                              {(['trabalhado', 'falta', 'folga', 'feriado'] as DayKind[]).map((k) => (
+                                <span key={k} className={`rounded px-1.5 py-0.5 border ${DAY_STYLE[k].cls}`}>{DAY_STYLE[k].label}</span>
+                              ))}
+                            </div>
+                          </div>
                           {decisionRows.length === 0 ? (
-                            <p className="text-sm text-muted-foreground">Nenhuma hora extra neste mês.</p>
+                            <p className="text-sm text-muted-foreground">Nenhuma hora extra para aprovar neste mês.</p>
                           ) : (
                             <div className="overflow-x-auto">
                               <table className="w-full text-sm min-w-[760px]">
@@ -652,7 +768,10 @@ export default function Overtime() {
                                 <PiggyBank className="h-4 w-4 mr-1.5" />Incluir todas as sobras ({formatMinutes(leftover)})
                               </Button>
                             )}
-                            <Button size="sm" className="ml-auto" disabled={pending.length > 0 || busy === `close|${e.id}`} onClick={() => closeMonth(e)}>
+                            <Button size="sm" variant="outline" className="ml-auto" onClick={() => openPreview(e)}>
+                              👁 Ver PDF
+                            </Button>
+                            <Button size="sm" disabled={pending.length > 0 || busy === `close|${e.id}`} onClick={() => closeMonth(e)}>
                               {busy === `close|${e.id}` ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <FileCheck2 className="h-4 w-4 mr-1.5" />}
                               {closing ? 'Fechar de novo (refazer PDF)' : 'Fechar folha do mês'}
                             </Button>
@@ -692,6 +811,63 @@ export default function Overtime() {
               {busy === 'adjust' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Salvar
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Marcar falta / folga num dia */}
+      <Dialog open={!!markFor} onOpenChange={(o) => { if (!o) setMarkFor(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>
+              {markFor ? `${WD[new Date(`${markFor.day.date}T12:00:00Z`).getUTCDay()]} ${markFor.day.date.slice(8, 10)}/${markFor.day.date.slice(5, 7)}` : ''} — {markFor?.name.split(' ')[0]}
+            </DialogTitle>
+          </DialogHeader>
+          {markFor && (
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground">
+                Hoje está: <strong>{DAY_STYLE[markFor.day.kind].label}</strong>
+                {markFor.day.holiday ? ` (feriado: ${markFor.day.holiday})` : ''}
+                {markFor.day.mark ? ' — marcado por você' : ' — automático pela escala'}
+              </p>
+              <Button className="w-full justify-start bg-red-600 hover:bg-red-700 text-white" disabled={busy === 'mark'} onClick={() => saveMark('falta')}>
+                Marcar como FALTA
+              </Button>
+              <Button className="w-full justify-start bg-sky-600 hover:bg-sky-700 text-white" disabled={busy === 'mark'} onClick={() => saveMark('folga')}>
+                Marcar como FOLGA
+              </Button>
+              <Button variant="outline" className="w-full justify-start" disabled={busy === 'mark'} onClick={() => saveMark('nada')}>
+                Não é falta nem folga (deixar em branco)
+              </Button>
+              <Button variant="outline" className="w-full justify-start"
+                onClick={() => { setHolidayFor(markFor.day.date); setHolidayName(''); setMarkFor(null); }}>
+                🎌 Marcar este dia como feriado (todos)
+              </Button>
+              {markFor.day.mark && (
+                <Button variant="ghost" className="w-full" disabled={busy === 'mark'} onClick={() => saveMark(null)}>
+                  Voltar ao automático
+                </Button>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Prévia do PDF */}
+      <Dialog open={!!preview} onOpenChange={(o) => { if (!o && preview) { URL.revokeObjectURL(preview.url); setPreview(null); } }}>
+        <DialogContent className="max-w-5xl w-[95vw]">
+          <DialogHeader>
+            <DialogTitle>Prévia da folha — {preview?.name}</DialogTitle>
+          </DialogHeader>
+          {preview && (
+            <div className="space-y-2">
+              <iframe src={preview.url} title="Prévia da folha" className="w-full h-[70vh] rounded border" />
+              <p className="text-xs text-muted-foreground">
+                É assim que a contadora vai receber. Não apareceu?{' '}
+                <a href={preview.url} target="_blank" rel="noreferrer" className="text-primary underline">Abrir o PDF em outra aba</a>.
+                Se estiver tudo certo, feche e clique em <strong>Fechar folha</strong>.
+              </p>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 
