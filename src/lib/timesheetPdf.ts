@@ -151,9 +151,10 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
 
   // Resumo para a contadora: o que pagar como extra fica isolado e claro.
   y += 9;
-  if (y > H - 50) { doc.addPage(); header(); y = 50; }
+  if (y > H - 62) { doc.addPage(); header(); y = 50; }
   doc.setDrawColor(13, 148, 136);
   doc.setLineWidth(0.5);
+  const hoursTop = y - 5;
   doc.roundedRect(14, y - 5, 150, 24, 2, 2, 'S');
   doc.setLineWidth(0.2);
   doc.setFontSize(10);
@@ -168,34 +169,69 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
   doc.text(formatMinutes(totalNormal + totalOvertime), 112, y + 13);
   y += 24;
 
-  // Resumo de ocorrências do mês (feriado trabalhado, faltas, folgas)
+  // Resumo de dias do mês — tabela organizada, uma linha por item.
   const dd = (r: TimesheetDay) => `${r.date.slice(8, 10)}/${r.date.slice(5, 7)}`;
   const holidayWorked = rows.filter((r) => r.holiday && (r.entry || r.exit));
   const absences = rows.filter((r) => r.kind === 'falta');
   const daysOff = rows.filter((r) => r.kind === 'folga');
   const workedDays = rows.filter((r) => r.entry || r.exit).length;
-  const lines: { label: string; text: string; color: [number, number, number] }[] = [];
-  lines.push({ label: `Dias trabalhados no mês: ${workedDays}`, color: [15, 118, 110], text: '' });
-  if (holidayWorked.length) lines.push({ label: `Trabalho em feriado: ${holidayWorked.length} dia(s)`, color: [180, 120, 0],
-    text: holidayWorked.map((r) => `${dd(r)} (${r.holiday}) — ${formatMinutes(r.normalMinutes + r.approvedOvertimeMinutes)}`).join('   ·   ') });
-  if (absences.length) lines.push({ label: `Faltas: ${absences.length} dia(s)`, color: [190, 30, 30],
-    text: absences.map(dd).join(', ') });
-  if (daysOff.length) lines.push({ label: `Folgas: ${daysOff.length} dia(s)`, color: [30, 90, 170],
-    text: daysOff.map(dd).join(', ') });
-  for (const l of lines) {
-    if (y > H - 30) { doc.addPage(); header(); y = 50; }
+  const items: { label: string; count: number; detail: string; color: [number, number, number] }[] = [
+    { label: 'Dias trabalhados', count: workedDays, detail: '', color: [15, 118, 110] },
+    { label: 'Feriados trabalhados', count: holidayWorked.length, color: [202, 138, 4],
+      detail: holidayWorked.map((r) => `${dd(r)} ${r.holiday} (${formatMinutes(r.normalMinutes + r.approvedOvertimeMinutes)})`).join(';  ') },
+    { label: 'Faltas', count: absences.length, detail: absences.map(dd).join(', '), color: [200, 40, 40] },
+    { label: 'Folgas', count: daysOff.length, detail: daysOff.map(dd).join(', '), color: [37, 99, 175] },
+  ];
+  // Fica ao lado do quadro de horas (mesma altura), para caber na página.
+  const boxX = 172;
+  const boxW = W - 14 - boxX;
+  const countX = boxX + 54;
+  const detailX = boxX + 58;
+  const detailW = boxX + boxW - detailX - 3;
+  doc.setFontSize(8.5);
+  const rowsH = items.map((it) => {
+    const lines = it.detail ? doc.splitTextToSize(it.detail, detailW) : [''];
+    return { lines, h: Math.max(7, lines.length * 4 + 3) };
+  });
+  const titleH = 7;
+  const totalH = titleH + rowsH.reduce((t, r) => t + r.h, 0);
+  const top = hoursTop;
+  // título
+  doc.setFillColor(240, 240, 240);
+  doc.rect(boxX, top, boxW, titleH, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text('Resumo de dias', boxX + 4, top + 4.8);
+  doc.setFontSize(8);
+  doc.setTextColor(110);
+  doc.text('Qtd.', countX, top + 4.8, { align: 'right' });
+  doc.text('Quais dias', detailX, top + 4.8);
+  doc.setTextColor(0);
+  let ry = top + titleH;
+  items.forEach((it, i) => {
+    const { lines, h } = rowsH[i];
+    if (i > 0) { doc.setDrawColor(225); doc.line(boxX, ry, boxX + boxW, ry); }
+    const mid = ry + 4.6;
+    doc.setFillColor(it.color[0], it.color[1], it.color[2]);
+    doc.roundedRect(boxX + 4, mid - 2.6, 3, 3, 0.6, 0.6, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.setTextColor(l.color[0], l.color[1], l.color[2]);
-    doc.text(l.label, 14, y);
-    doc.setTextColor(0);
+    doc.text(it.label, boxX + 10, mid);
+    doc.setTextColor(it.count ? it.color[0] : 150, it.count ? it.color[1] : 150, it.count ? it.color[2] : 150);
+    doc.setFontSize(11);
+    doc.text(String(it.count), countX, mid + 0.3, { align: 'right' });
+    doc.setTextColor(it.detail ? 60 : 170);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
-    if (!l.text) { y += 6; continue; }
-    const wrapped = doc.splitTextToSize(l.text, W - 28);
-    doc.text(wrapped, 14, y + 4.5);
-    y += 6 + wrapped.length * 4;
-  }
+    doc.text(it.detail ? lines : '—', detailX, mid);
+    doc.setTextColor(0);
+    ry += h;
+  });
+  doc.setDrawColor(200);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(boxX, top, boxW, ry - top, 1.5, 1.5, 'S');
+  doc.setLineWidth(0.2);
+  y = Math.max(y, ry + 4);
 
   // Assinaturas
   const sy = Math.min(Math.max(y + 22, H - 22), H - 12);
