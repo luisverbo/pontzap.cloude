@@ -61,6 +61,8 @@ interface DayRow {
   review?: Review;
   /** Decisão antiga não bate mais com o cálculo (as batidas mudaram). */
   stale: boolean;
+  /** Nome do feriado, se o dia está cadastrado como feriado. */
+  holiday?: string;
 }
 
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
@@ -105,6 +107,9 @@ export default function Overtime() {
   const [adjusting, setAdjusting] = useState<{ employeeId: string; row: DayRow } | null>(null);
   const [adjustMinutes, setAdjustMinutes] = useState('');
   const [adjustNote, setAdjustNote] = useState('');
+  const [holidays, setHolidays] = useState<Map<string, string>>(new Map());
+  const [holidayFor, setHolidayFor] = useState<string | null>(null); // data sendo marcada
+  const [holidayName, setHolidayName] = useState('');
   const [sendOpen, setSendOpen] = useState(false);
   const [sendSelection, setSendSelection] = useState<Set<string>>(new Set());
 
@@ -146,6 +151,12 @@ export default function Overtime() {
         supabase.from('overtime_reviews' as any).select('*').in('employee_id', ids).gte('date', first).lte('date', last),
         supabase.from('timesheet_closings' as any).select('*').in('employee_id', ids).eq('month', first),
       ]);
+      const { data: hols } = await supabase.from('holidays' as any).select('date, name, company_id')
+        .gte('date', first).lte('date', last);
+      const holidayByDate = new Map<string, string>();
+      (hols || []).filter((h: any) => !h.company_id || h.company_id === cid)
+        .forEach((h: any) => holidayByDate.set(h.date, h.name));
+      setHolidays(holidayByDate);
 
       const offSet = new Set((offs || []).map((o: any) => `${o.employee_id}|${o.date}`));
       const reviewMap = new Map((reviews || []).map((r: any) => [`${r.employee_id}|${r.date}`, r as Review]));
@@ -188,7 +199,7 @@ export default function Overtime() {
           const review = reviewMap.get(`${e.id}|${date}`);
           const stale = !!review && (review.computed_contract !== result.contractMinutes
             || review.computed_extra !== result.extraMinutes || review.computed_leftover !== result.leftoverMinutes);
-          rows.push({ date, schedule, punches, result, review, stale });
+          rows.push({ date, schedule, punches, result, review, stale, holiday: holidayByDate.get(date) });
         }
         out[e.id] = rows;
       }
@@ -289,6 +300,32 @@ export default function Overtime() {
     }
   };
 
+  // ------------------------------------------------------------- feriado
+  const saveHoliday = async () => {
+    if (!holidayFor || !companyId) return;
+    setBusy('holiday');
+    try {
+      const { error } = await supabase.from('holidays' as any).insert({
+        company_id: companyId, date: holidayFor, name: holidayName.trim() || 'Feriado',
+      });
+      if (error && error.code !== '23505') throw error;
+      toast.success('Dia marcado como feriado. Vale para todos os funcionários.');
+      setHolidayFor(null);
+      await load();
+    } catch (e: any) {
+      toast.error(`Erro: ${e?.message || 'desconhecido'}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const removeHoliday = async (date: string) => {
+    if (!companyId || !window.confirm('Desmarcar este dia como feriado (para todos os funcionários)?')) return;
+    const { error } = await supabase.from('holidays' as any).delete().eq('company_id', companyId).eq('date', date);
+    if (error) { toast.error(`Erro: ${error.message}`); return; }
+    await load();
+  };
+
   // ------------------------------------------------------------- folha
   const approvedTotal = (rows: DayRow[]) =>
     rows.reduce((s, r) => s + (r.review?.status === 'approved' && !r.stale ? r.review.approved_minutes : 0), 0);
@@ -313,6 +350,7 @@ export default function Overtime() {
           // só entra se aprovado (coluna de horas extras).
           normalMinutes: Math.min(r.result.workedMinutes, journey),
           approvedOvertimeMinutes: r.review?.status === 'approved' && !r.stale ? r.review.approved_minutes : 0,
+          holiday: r.holiday,
           note: r.result.status === 'incomplete' ? 'Batida incompleta' : r.result.status === 'no_schedule' ? 'Dia sem escala' : undefined,
         })),
       });
@@ -472,7 +510,7 @@ export default function Overtime() {
                 const approved = approvedTotal(rows);
                 const closing = closings[e.id];
                 const isOpen = open === e.id;
-                const decisionRows = rows.filter((r) => needsDecision(r) || r.result.status === 'incomplete');
+                const decisionRows = rows.filter((r) => needsDecision(r) || r.result.status === 'incomplete' || !!r.holiday);
                 return (
                   <Card key={e.id}>
                     <CardContent className="p-0">
@@ -523,7 +561,20 @@ export default function Overtime() {
                                     const pend = isPending(r);
                                     return (
                                       <tr key={r.date} className="border-t border-border/60 align-top">
-                                        <td className="py-2 pr-2 whitespace-nowrap font-medium">{WD[wd]} {r.date.slice(8, 10)}/{r.date.slice(5, 7)}</td>
+                                        <td className="py-2 pr-2 whitespace-nowrap font-medium">
+                                          {WD[wd]} {r.date.slice(8, 10)}/{r.date.slice(5, 7)}
+                                          {r.holiday ? (
+                                            <button type="button" onClick={() => removeHoliday(r.date)} title="Desmarcar feriado"
+                                              className="block mt-0.5 text-[11px] font-semibold text-destructive">
+                                              🎌 {r.holiday}
+                                            </button>
+                                          ) : (
+                                            <button type="button" onClick={() => { setHolidayFor(r.date); setHolidayName(''); }}
+                                              className="block mt-0.5 text-[11px] font-normal text-muted-foreground hover:text-primary">
+                                              + feriado
+                                            </button>
+                                          )}
+                                        </td>
                                         <td className="py-2 px-2 text-xs text-muted-foreground whitespace-nowrap">
                                           {r.schedule ? `${r.schedule.start}–${r.schedule.end}` : 'sem escala'}
                                         </td>
@@ -624,6 +675,28 @@ export default function Overtime() {
             </div>
             <Button className="w-full" onClick={applyAdjust} disabled={busy === 'adjust'}>
               {busy === 'adjust' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Salvar
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Marcar feriado */}
+      <Dialog open={!!holidayFor} onOpenChange={(o) => { if (!o) setHolidayFor(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Feriado em {holidayFor ? `${holidayFor.slice(8, 10)}/${holidayFor.slice(5, 7)}` : ''}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label>Nome do feriado</Label>
+              <Input value={holidayName} onChange={(ev) => setHolidayName(ev.target.value)} placeholder="Ex.: Natal" autoFocus />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Vale para todos os funcionários e aparece na folha da contadora como trabalho em feriado.
+              Também fica na tela Feriados.
+            </p>
+            <Button className="w-full" onClick={saveHoliday} disabled={busy === 'holiday'}>
+              {busy === 'holiday' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Marcar como feriado
             </Button>
           </div>
         </DialogContent>

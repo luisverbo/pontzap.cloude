@@ -11,6 +11,8 @@ export interface TimesheetDay {
   normalMinutes: number;
   /** Só o que o admin APROVOU (é o que a contadora paga como extra). */
   approvedOvertimeMinutes: number;
+  /** Nome do feriado — o dia aparece marcado como trabalho em feriado. */
+  holiday?: string;
   note?: string;
 }
 
@@ -90,7 +92,10 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
       header();
       y = tableHead(44);
     }
-    if (i % 2 === 1) {
+    if (r.holiday) {
+      doc.setFillColor(254, 243, 199); // amarelo claro: dia de feriado
+      doc.rect(14, y - 4, W - 28, 5.5, 'F');
+    } else if (i % 2 === 1) {
       doc.setFillColor(250, 250, 250);
       doc.rect(14, y - 4, W - 28, 5.5, 'F');
     }
@@ -112,7 +117,12 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
     }
     const dayTotal = r.normalMinutes + r.approvedOvertimeMinutes;
     doc.text(dayTotal ? formatMinutes(dayTotal) : '—', cols[8].x + 1, y);
-    if (r.note) doc.text(r.note.slice(0, 40), cols[9].x + 1, y);
+    const obs = [r.holiday && `FERIADO: ${r.holiday}`, r.note].filter(Boolean).join(' · ');
+    if (obs) {
+      if (r.holiday) doc.setFont('helvetica', 'bold');
+      doc.text(obs.slice(0, 44), cols[9].x + 1, y);
+      doc.setFont('helvetica', 'normal');
+    }
     totalNormal += r.normalMinutes;
     totalOvertime += r.approvedOvertimeMinutes;
     y += 5.5;
@@ -147,6 +157,18 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
   doc.text('Total de horas do mês:', 18, y + 13);
   doc.text(formatMinutes(totalNormal + totalOvertime), 112, y + 13);
   y += 24;
+
+  const holidayDays = rows.filter((r) => r.holiday);
+  if (holidayDays.length) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.text(`Trabalho em feriado: ${holidayDays.length} dia(s)`, 14, y);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    const list = holidayDays.map((r) => `${r.date.slice(8, 10)}/${r.date.slice(5, 7)} (${r.holiday}) — ${formatMinutes(r.normalMinutes + r.approvedOvertimeMinutes)}`).join('   ·   ');
+    doc.text(doc.splitTextToSize(list, W - 28), 14, y + 5);
+    y += 12;
+  }
 
   // Assinaturas
   const sy = Math.min(Math.max(y + 22, H - 22), H - 12);
