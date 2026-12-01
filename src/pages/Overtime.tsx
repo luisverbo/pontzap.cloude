@@ -30,16 +30,36 @@ interface Config {
   tolerance_minutes: number;
   accountant_name: string;
   accountant_whatsapp: string;
-  /** Jornada própria de um mês: { "2026-11": { weekly_hours: 44, daily_minutes: 480 } } */
-  month_rules: Record<string, { weekly_hours: number; daily_minutes: number }>;
+  /** Jornadas por data: cada uma vale a partir de `from` até a próxima. */
+  journey_periods: JourneyPeriod[];
 }
-const DEFAULT_CONFIG: Config = { weekly_hours: 42, work_days: 5, tolerance_minutes: 15, accountant_name: '', accountant_whatsapp: '', month_rules: {} };
+interface JourneyPeriod { from: string; weekly_hours: number; daily_minutes: number }
+const DEFAULT_CONFIG: Config = { weekly_hours: 42, work_days: 5, tolerance_minutes: 15, accountant_name: '', accountant_whatsapp: '', journey_periods: [] };
 
-/** Jornada que vale no mês (a do mês, se houver; senão a padrão). */
-const monthJourney = (cfg: Config, month: string) => {
-  const r = cfg.month_rules?.[month];
-  if (r) return { weekly: Number(r.weekly_hours), daily: Number(r.daily_minutes), custom: true };
-  return { weekly: Number(cfg.weekly_hours), daily: dailyJourney(Number(cfg.weekly_hours), Number(cfg.work_days)), custom: false };
+/** Períodos ordenados; sem nenhum, usa horas semanais ÷ dias. */
+const periodsOf = (cfg: Config): JourneyPeriod[] => {
+  const list = [...(cfg.journey_periods || [])].sort((a, b) => a.from.localeCompare(b.from));
+  if (list.length) return list;
+  return [{ from: '2000-01-01', weekly_hours: Number(cfg.weekly_hours), daily_minutes: dailyJourney(Number(cfg.weekly_hours), Number(cfg.work_days)) }];
+};
+/** Jornada que vale num dia (ex.: 44h até 14/12, 42h a partir de 15/12). */
+const journeyOn = (cfg: Config, date: string): JourneyPeriod => {
+  const list = periodsOf(cfg);
+  let cur = list[0];
+  for (const p of list) if (p.from <= date) cur = p;
+  return cur;
+};
+const brDate = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
+/** Texto da jornada do mês para a folha (mostra a troca no meio do mês). */
+const journeyLabelFor = (cfg: Config, month: string) => {
+  const [y, m] = month.split('-').map(Number);
+  const first = `${month}-01`;
+  const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  const startP = journeyOn(cfg, first);
+  const inside = periodsOf(cfg).filter((p) => p.from > first && p.from <= last);
+  const fmt = (p: JourneyPeriod) => `${p.weekly_hours}h semanais (${formatMinutes(p.daily_minutes)} por dia)`;
+  if (!inside.length) return fmt(startP);
+  return [fmt(startP), ...inside.map((p) => `a partir de ${p.from.slice(8, 10)}/${p.from.slice(5, 7)}: ${fmt(p)}`)].join(' · ');
 };
 
 interface Review {
@@ -144,9 +164,8 @@ export default function Overtime() {
   const [sendSelection, setSendSelection] = useState<Set<string>>(new Set());
 
   const team = useMemo(() => employees.filter((e) => e.is_active), [employees]);
-  const mj = monthJourney(config, month);
-  const journey = mj.daily;
-  const [mjForm, setMjForm] = useState<{ weekly: string; daily: string } | null>(null);
+  const jOn = (date: string) => journeyOn(config, date).daily_minutes;
+  const [mjForm, setMjForm] = useState<{ from: string; weekly: string; daily: string } | null>(null);
 
   // ------------------------------------------------------------- carga
   const load = useCallback(async () => {
@@ -163,9 +182,8 @@ export default function Overtime() {
         supabase.from('overtime_config' as any).select('*').eq('company_id', cid).maybeSingle(),
       ]);
       setCompanyInfo({ name: (comp as any)?.name || '', cnpj: (comp as any)?.cnpj || null });
-      const cfg: Config = cfgRow ? { ...DEFAULT_CONFIG, ...(cfgRow as any), accountant_name: (cfgRow as any).accountant_name || '', accountant_whatsapp: (cfgRow as any).accountant_whatsapp || '', month_rules: (cfgRow as any).month_rules || {} } : DEFAULT_CONFIG;
+      const cfg: Config = cfgRow ? { ...DEFAULT_CONFIG, ...(cfgRow as any), accountant_name: (cfgRow as any).accountant_name || '', accountant_whatsapp: (cfgRow as any).accountant_whatsapp || '', journey_periods: (cfgRow as any).journey_periods || [] } : DEFAULT_CONFIG;
       setConfig(cfg);
-      const J = monthJourney(cfg, month).daily;
 
       const ids = team.map((e) => e.id);
       const [y, m] = month.split('-').map(Number);
@@ -231,7 +249,7 @@ export default function Overtime() {
             }
           }
           const result = computeDay(schedule, punches, {
-            dailyJourneyMinutes: J,
+            dailyJourneyMinutes: journeyOn(cfg, date).daily_minutes,
             toleranceMinutes: Number(cfg.tolerance_minutes),
             baseEnd: (e as any).overtime_base_end ? String((e as any).overtime_base_end).slice(0, 5) : null,
           });
@@ -389,27 +407,21 @@ export default function Overtime() {
     await load();
   };
 
-  // ------------------------------------------------------------- jornada do mês
-  const saveMonthJourney = async (clear = false) => {
-    if (!companyId || !mjForm) return;
-    const weekly = Number(mjForm.weekly.replace(',', '.'));
-    const [h, m] = mjForm.daily.split(':').map((x) => parseInt(x || '0', 10));
-    const daily = (h || 0) * 60 + (m || 0);
-    if (!clear && (!weekly || weekly > 60 || daily < 60 || daily > 720)) { toast.error('Confira as horas (ex.: 44 e 8:00).'); return; }
+  // ------------------------------------------------------------- jornadas por data
+  const savePeriods = async (periods: JourneyPeriod[], msg: string) => {
+    if (!companyId) return;
     setBusy('mj');
     try {
-      const rules = { ...(config.month_rules || {}) };
-      if (clear) delete rules[month]; else rules[month] = { weekly_hours: weekly, daily_minutes: daily };
       const { error } = await supabase.from('overtime_config' as any).upsert({
         company_id: companyId,
         weekly_hours: Number(config.weekly_hours), work_days: Number(config.work_days),
         tolerance_minutes: Number(config.tolerance_minutes),
         accountant_name: config.accountant_name || null,
         accountant_whatsapp: config.accountant_whatsapp || null,
-        month_rules: rules, updated_at: new Date().toISOString(),
+        journey_periods: periods, updated_at: new Date().toISOString(),
       } as any, { onConflict: 'company_id' });
       if (error) throw error;
-      toast.success(clear ? 'Este mês voltou para a jornada padrão.' : `Jornada de ${MONTHS[Number(month.slice(5)) - 1]} salva. Recalculando…`);
+      toast.success(msg);
       setMjForm(null);
       await load();
     } catch (e: any) {
@@ -417,6 +429,24 @@ export default function Overtime() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const addPeriod = async () => {
+    if (!mjForm) return;
+    const weekly = Number(mjForm.weekly.replace(',', '.'));
+    const [h, m] = mjForm.daily.split(':').map((x) => parseInt(x || '0', 10));
+    const daily = (h || 0) * 60 + (m || 0);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(mjForm.from) || !weekly || weekly > 60 || daily < 60 || daily > 720) {
+      toast.error('Confira a data e as horas (ex.: 15/12/2026, 42 e 8:24).'); return;
+    }
+    const others = periodsOf(config).filter((p) => p.from !== mjForm.from);
+    await savePeriods([...others, { from: mjForm.from, weekly_hours: weekly, daily_minutes: daily }]
+      .sort((x, y) => x.from.localeCompare(y.from)), `Jornada de ${weekly}h salva a partir de ${brDate(mjForm.from)}. Recalculando…`);
+  };
+
+  const removePeriod = async (from: string) => {
+    if (!window.confirm(`Apagar a jornada que começa em ${brDate(from)}?`)) return;
+    await savePeriods(periodsOf(config).filter((p) => p.from !== from), 'Jornada apagada. Recalculando…');
   };
 
   // ------------------------------------------------------------- falta / folga
@@ -452,13 +482,13 @@ export default function Overtime() {
       employeeName: e.profile?.name || 'Funcionário',
       cpf: (e as any).cpf, pis: (e as any).pis, position: (e as any).position,
       month,
-      journeyLabel: `${mj.weekly}h semanais (${formatMinutes(journey)} por dia)`,
+      journeyLabel: journeyLabelFor(config, month),
       days: sheet.map(({ date, row: r, kind, holiday }) => ({
         date,
         entry: r?.punches.entry, lunchOut: r?.punches.lunchOut, lunchIn: r?.punches.lunchIn, exit: r?.punches.exit,
         // Horas normais = trabalhado até a jornada do dia; o que passou disso
         // só entra se aprovado (coluna de horas extras).
-        normalMinutes: r ? Math.min(r.result.workedMinutes, journey) : 0,
+        normalMinutes: r ? Math.min(r.result.workedMinutes, jOn(date)) : 0,
         approvedOvertimeMinutes: r?.review?.status === 'approved' && !r.stale ? r.review.approved_minutes : 0,
         holiday,
         kind: kind === 'falta' || kind === 'folga' ? kind : undefined,
@@ -493,7 +523,7 @@ export default function Overtime() {
         employee_id: e.id,
         month: `${month}-01`,
         approved_overtime_minutes: total,
-        worked_minutes: rows.reduce((s, r) => s + Math.min(r.result.workedMinutes, journey), 0),
+        worked_minutes: rows.reduce((s, r) => s + Math.min(r.result.workedMinutes, jOn(r.date)), 0),
         pdf_path: path,
         file_token: randomToken(), // link novo; o antigo deixa de valer
         closed_at: new Date().toISOString(),
@@ -631,27 +661,48 @@ export default function Overtime() {
 
         <Card className="border-primary/30 bg-primary/5">
           <CardContent className="p-4 text-sm space-y-1">
-            <p>
-              Jornada de <strong className="capitalize">{monthLabel(month)}</strong>:{' '}
-              <strong>{mj.weekly}h semanais = {formatMinutes(journey)} por dia</strong>
-              {mj.custom ? ' (própria deste mês)' : ''}.{' '}
-              <button type="button" className="text-primary underline"
-                onClick={() => setMjForm({ weekly: String(mj.weekly), daily: formatMinutes(journey).replace('h', ':') })}>
-                mudar a jornada deste mês
+            <div>
+              <p>Jornada (vale pela data — a folha usa a jornada certa de cada dia):</p>
+              <ul className="mt-1 space-y-0.5">
+                {periodsOf(config).map((p, i, arr) => {
+                  const next = arr[i + 1];
+                  const today = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+                  const future = p.from > today;
+                  return (
+                    <li key={p.from} className="flex flex-wrap items-center gap-2">
+                      <strong>{p.weekly_hours}h semanais = {formatMinutes(p.daily_minutes)} por dia</strong>
+                      <span className="text-muted-foreground">
+                        {i === 0 ? '' : `a partir de ${brDate(p.from)}`}
+                        {next ? ` até ${brDate(new Date(new Date(`${next.from}T12:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10))}` : ''}
+                      </span>
+                      {future && <Badge variant="info">agendada — entra sozinha em {brDate(p.from)}</Badge>}
+                      {i > 0 && (
+                        <button type="button" className="text-xs text-destructive underline" onClick={() => removePeriod(p.from)}>apagar</button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              <button type="button" className="mt-1 text-primary underline"
+                onClick={() => setMjForm({ from: '', weekly: '42', daily: '8:24' })}>
+                + nova jornada a partir de uma data
               </button>
-            </p>
+            </div>
             {mjForm && (
               <div className="flex flex-wrap items-end gap-2 py-2">
                 <div className="space-y-1">
+                  <Label className="text-xs">A partir de</Label>
+                  <Input type="date" className="w-40 h-9" value={mjForm.from} onChange={(ev) => setMjForm({ ...mjForm, from: ev.target.value })} />
+                </div>
+                <div className="space-y-1">
                   <Label className="text-xs">Horas por semana</Label>
-                  <Input className="w-24 h-9" value={mjForm.weekly} onChange={(ev) => setMjForm({ ...mjForm, weekly: ev.target.value })} />
+                  <Input className="w-20 h-9" value={mjForm.weekly} onChange={(ev) => setMjForm({ ...mjForm, weekly: ev.target.value })} />
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs">Jornada por dia (hh:mm)</Label>
-                  <Input className="w-28 h-9" value={mjForm.daily} onChange={(ev) => setMjForm({ ...mjForm, daily: ev.target.value })} placeholder="8:00" />
+                  <Input className="w-24 h-9" value={mjForm.daily} onChange={(ev) => setMjForm({ ...mjForm, daily: ev.target.value })} placeholder="8:24" />
                 </div>
-                <Button size="sm" onClick={() => saveMonthJourney()} disabled={busy === 'mj'}>Salvar para este mês</Button>
-                {mj.custom && <Button size="sm" variant="ghost" onClick={() => saveMonthJourney(true)} disabled={busy === 'mj'}>Voltar ao padrão</Button>}
+                <Button size="sm" onClick={addPeriod} disabled={busy === 'mj'}>Salvar</Button>
                 <Button size="sm" variant="ghost" onClick={() => setMjForm(null)}>Cancelar</Button>
                 <p className="w-full text-xs text-muted-foreground">
                   Ex.: 44h semanais → 8:00 por dia (8h às 17h com 1h de almoço). 42h → 8:24 por dia.
