@@ -92,6 +92,8 @@ interface DayRow {
   stale: boolean;
   /** Nome do feriado, se o dia está cadastrado como feriado. */
   holiday?: string;
+  /** Trabalhou num dia de folga: calculado pela escala normal. */
+  onDayOff?: boolean;
 }
 
 type DayKind = 'trabalhado' | 'falta' | 'folga' | 'feriado' | 'vazio';
@@ -232,6 +234,24 @@ export default function Overtime() {
           byDay.set(day, p);
         });
 
+        /** Escala mais comum dele nos dias de trabalho (ex.: 08:00–18:00). */
+        const usualSchedule = (empId: string): DaySchedule | null => {
+          const counts = new Map<string, { n: number; sched: DaySchedule }>();
+          (fixed || []).filter((f: any) => f.employee_id === empId && f.works && f.start_time && f.end_time).forEach((f: any) => {
+            const lunch = f.requires_lunch === false ? 0
+              : f.lunch_start_time && f.lunch_end_time
+                ? hhmmToMinutes(f.lunch_end_time) - hhmmToMinutes(f.lunch_start_time) : lunchDefault;
+            const sched = { start: f.start_time.slice(0, 5), end: f.end_time.slice(0, 5), lunchMinutes: lunch };
+            const k = `${sched.start}-${sched.end}-${lunch}`;
+            const c = counts.get(k) || { n: 0, sched };
+            c.n += 1;
+            counts.set(k, c);
+          });
+          let best: { n: number; sched: DaySchedule } | null = null;
+          for (const c of counts.values()) if (!best || c.n > best.n) best = c;
+          return best?.sched || null;
+        };
+
         const rows: DayRow[] = [];
         for (const [date, punches] of [...byDay.entries()].sort()) {
           let schedule: DaySchedule | null = null;
@@ -248,6 +268,14 @@ export default function Overtime() {
               schedule = { start: src.start_time.slice(0, 5), end: src.end_time.slice(0, 5), lunchMinutes: lunch };
             }
           }
+          // Trabalhou em dia de folga (ex.: trocou a folga de segunda para
+          // quarta): conta pela escala normal dele. Só passa do horário
+          // normal vira hora extra — o dia em si já é pago.
+          let onDayOff = false;
+          if (!schedule && !(e as any).flexible_schedule) {
+            const usual = usualSchedule(e.id);
+            if (usual) { schedule = usual; onDayOff = true; }
+          }
           const result = computeDay(schedule, punches, {
             dailyJourneyMinutes: journeyOn(cfg, date).daily_minutes,
             toleranceMinutes: Number(cfg.tolerance_minutes),
@@ -256,7 +284,7 @@ export default function Overtime() {
           const review = reviewMap.get(`${e.id}|${date}`);
           const stale = !!review && (review.computed_contract !== result.contractMinutes
             || review.computed_extra !== result.extraMinutes || review.computed_leftover !== result.leftoverMinutes);
-          rows.push({ date, schedule, punches, result, review, stale, holiday: holidayByDate.get(date) });
+          rows.push({ date, schedule, punches, result, review, stale, holiday: holidayByDate.get(date), onDayOff });
         }
         out[e.id] = rows;
 
@@ -828,6 +856,7 @@ export default function Overtime() {
                                         </td>
                                         <td className="py-2 px-2 text-xs text-muted-foreground whitespace-nowrap">
                                           {r.schedule ? `${r.schedule.start}–${r.schedule.end}` : 'sem escala'}
+                                          {r.onDayOff && <span className="block text-[10px] text-sky-700 dark:text-sky-300">era folga — conta pela escala normal</span>}
                                         </td>
                                         <td className="py-2 px-2 font-mono text-xs whitespace-nowrap">{hhmm(r.punches.entry)} → {hhmm(r.punches.exit)}</td>
                                         <td className="py-2 px-2 font-mono text-xs">{r.result.contractMinutes ? `+${formatMinutes(r.result.contractMinutes)}` : '—'}</td>
