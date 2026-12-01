@@ -480,11 +480,23 @@ export default function Overtime() {
                   {monthOptions.map((mm) => <SelectItem key={mm} value={mm} className="capitalize">{monthLabel(mm)}</SelectItem>)}
                 </SelectContent>
               </Select>
+              <Button variant="outline" onClick={() => { setHolidayFor(`${month}-01`); setHolidayName(''); }}>🎌 Marcar feriado</Button>
               <Button variant="outline" onClick={openConfig}><Settings className="h-4 w-4 mr-2" />Regras</Button>
             </div>
           }
         />
         <MasterCompanyNotice />
+        {holidays.size > 0 && (
+          <div className="flex flex-wrap gap-2 text-sm">
+            <span className="text-muted-foreground">Feriados do mês:</span>
+            {[...holidays.entries()].sort().map(([d, n]) => (
+              <button key={d} type="button" onClick={() => removeHoliday(d)} title="Clique para desmarcar"
+                className="rounded-full bg-amber-100 dark:bg-amber-900/40 px-2.5 py-0.5 text-xs font-medium">
+                🎌 {d.slice(8, 10)}/{d.slice(5, 7)} {n} ✕
+              </button>
+            ))}
+          </div>
+        )}
 
         <Card className="border-primary/30 bg-primary/5">
           <CardContent className="p-4 text-sm space-y-1">
@@ -538,6 +550,9 @@ export default function Overtime() {
 
                       {isOpen && (
                         <div className="border-t border-border/60 p-4 space-y-3">
+                          <Button size="sm" variant="outline" onClick={() => { setHolidayFor(`${month}-01`); setHolidayName(''); }}>
+                            🎌 Marcar um dia como feriado
+                          </Button>
                           {decisionRows.length === 0 ? (
                             <p className="text-sm text-muted-foreground">Nenhuma hora extra neste mês.</p>
                           ) : (
@@ -570,8 +585,8 @@ export default function Overtime() {
                                             </button>
                                           ) : (
                                             <button type="button" onClick={() => { setHolidayFor(r.date); setHolidayName(''); }}
-                                              className="block mt-0.5 text-[11px] font-normal text-muted-foreground hover:text-primary">
-                                              + feriado
+                                              className="block mt-0.5 text-[11px] font-medium text-primary underline">
+                                              + marcar feriado
                                             </button>
                                           )}
                                         </td>
@@ -684,9 +699,13 @@ export default function Overtime() {
       <Dialog open={!!holidayFor} onOpenChange={(o) => { if (!o) setHolidayFor(null); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Feriado em {holidayFor ? `${holidayFor.slice(8, 10)}/${holidayFor.slice(5, 7)}` : ''}</DialogTitle>
+            <DialogTitle>Marcar feriado</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label>Dia</Label>
+              <Input type="date" value={holidayFor || ''} onChange={(ev) => setHolidayFor(ev.target.value || holidayFor)} />
+            </div>
             <div className="space-y-1.5">
               <Label>Nome do feriado</Label>
               <Input value={holidayName} onChange={(ev) => setHolidayName(ev.target.value)} placeholder="Ex.: Natal" autoFocus />
