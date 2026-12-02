@@ -7,10 +7,11 @@
  *   - um domingo de folga por mês (o primeiro domingo de folga do mês);
  *   - feriado em que não trabalhou.
  *
- *  Qualquer OUTRA folga na mesma semana (segunda a domingo) é "folga extra":
- *  as horas que ele deixou de trabalhar (a jornada do dia, ex.: 8h) saem da
- *  hora extra aprovada daquela semana. Se a hora extra da semana não der
- *  para cobrir, desconta só até zerar (não vira dívida).
+ *  Qualquer OUTRA folga na mesma semana (segunda a domingo) é "folga extra".
+ *  O admin DECIDE cada uma (ex.: dia em que a piscina não abriu não se
+ *  compensa). Só as marcadas "compensar" têm as horas (a jornada do dia,
+ *  ex.: 8h) descontadas da hora extra aprovada daquela semana — até zerar,
+ *  sem virar dívida.
  */
 
 export interface CompDay {
@@ -25,8 +26,10 @@ export interface WeekCompensation {
   weekStart: string;         // segunda (pode ser antes do mês)
   weekEnd: string;           // domingo
   folgas: string[];          // folgas da semana que contam (sem feriado / domingo do mês)
-  extraDays: string[];       // as folgas extras (descontadas)
-  owedMinutes: number;       // horas das folgas extras
+  extraDays: string[];       // todas as folgas extras da semana
+  compensateDays: string[];  // as que o admin mandou compensar
+  pendingDays: string[];     // ainda sem decisão
+  owedMinutes: number;       // horas das folgas extras a compensar
   overtimeMinutes: number;   // hora extra aprovada na semana
   appliedMinutes: number;    // o que foi descontado de fato
   remainingMinutes: number;  // hora extra que sobra para pagar
@@ -41,7 +44,11 @@ const mondayOf = (d: string) => addDays(d, -((dow(d) + 6) % 7));
  * @param days todos os dias do mês do funcionário
  * @param weeklyOffDays dias da semana de folga fixa na escala (ex.: [1] = segunda)
  */
-export function computeFolgaCompensation(days: CompDay[], weeklyOffDays: number[]): WeekCompensation[] {
+export function computeFolgaCompensation(
+  days: CompDay[],
+  weeklyOffDays: number[],
+  decisions: Record<string, 'compensar' | 'nao'> = {},
+): WeekCompensation[] {
   const allowed = Math.max(1, weeklyOffDays.length);
   const sorted = [...days].sort((a, b) => a.date.localeCompare(b.date));
 
@@ -63,7 +70,8 @@ export function computeFolgaCompensation(days: CompDay[], weeklyOffDays: number[
       .sort((a, b) => Number(weeklyOffDays.includes(dow(b.date))) - Number(weeklyOffDays.includes(dow(a.date)))
         || a.date.localeCompare(b.date));
     const extra = folgas.slice(allowed);
-    const owed = extra.reduce((t, d) => t + d.journey, 0);
+    const toComp = extra.filter((d) => decisions[d.date] === 'compensar');
+    const owed = toComp.reduce((t, d) => t + d.journey, 0);
     const overtime = list.reduce((t, d) => t + d.approvedOvertime, 0);
     const applied = Math.min(owed, overtime);
     out.push({
@@ -71,6 +79,8 @@ export function computeFolgaCompensation(days: CompDay[], weeklyOffDays: number[
       weekEnd: addDays(weekStart, 6),
       folgas: folgas.map((d) => d.date).sort(),
       extraDays: extra.map((d) => d.date).sort(),
+      compensateDays: toComp.map((d) => d.date).sort(),
+      pendingDays: extra.filter((d) => !decisions[d.date]).map((d) => d.date).sort(),
       owedMinutes: owed,
       overtimeMinutes: overtime,
       appliedMinutes: applied,

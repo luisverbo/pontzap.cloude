@@ -162,6 +162,7 @@ export default function Overtime() {
   const [holidayName, setHolidayName] = useState('');
   const [sheetByEmployee, setSheetByEmployee] = useState<Record<string, SheetDay[]>>({});
   const [weeklyOffByEmployee, setWeeklyOffByEmployee] = useState<Record<string, number[]>>({});
+  const [compDecisions, setCompDecisions] = useState<Record<string, Record<string, 'compensar' | 'nao'>>>({});
   const [markFor, setMarkFor] = useState<{ employeeId: string; name: string; day: SheetDay } | null>(null);
   const [preview, setPreview] = useState<{ url: string; name: string; pending: number; pendingMinutes: number } | null>(null);
   const [sendOpen, setSendOpen] = useState(false);
@@ -209,6 +210,11 @@ export default function Overtime() {
         .gte('date', first).lte('date', last);
       const { data: marks } = await supabase.from('timesheet_day_marks' as any).select('employee_id, date, kind')
         .in('employee_id', ids).gte('date', first).lte('date', last);
+      const { data: compRows } = await supabase.from('folga_compensations' as any).select('employee_id, date, decision')
+        .in('employee_id', ids).gte('date', first).lte('date', last);
+      const decs: Record<string, Record<string, 'compensar' | 'nao'>> = {};
+      (compRows || []).forEach((c: any) => { (decs[c.employee_id] ||= {})[c.date] = c.decision; });
+      setCompDecisions(decs);
       const markMap = new Map((marks || []).map((k: any) => [`${k.employee_id}|${k.date}`, k.kind as SheetDay['mark']]));
       const today = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
       const allDates: string[] = [];
@@ -516,7 +522,21 @@ export default function Overtime() {
       holiday: d.holiday,
       approvedOvertime: d.row?.review?.status === 'approved' && !d.row.stale ? d.row.review.approved_minutes : 0,
       journey: jOn(d.date),
-    })), weeklyOffByEmployee[employeeId] || []);
+    })), weeklyOffByEmployee[employeeId] || [], compDecisions[employeeId] || {});
+
+  const decideComp = async (employeeId: string, date: string, decision: 'compensar' | 'nao') => {
+    setBusy(`comp|${employeeId}|${date}`);
+    try {
+      const { error } = await supabase.from('folga_compensations' as any)
+        .upsert({ employee_id: employeeId, date, decision, decided_at: new Date().toISOString() } as any, { onConflict: 'employee_id,date' });
+      if (error) throw error;
+      await load();
+    } catch (e: any) {
+      toast.error(`Erro: ${e?.message || 'desconhecido'}`);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   // ------------------------------------------------------------- folha
   const buildPdfFor = (e: EmployeeWithProfile) => {
@@ -528,8 +548,8 @@ export default function Overtime() {
       cpf: (e as any).cpf, pis: (e as any).pis, position: (e as any).position,
       month,
       journeyLabel: journeyLabelFor(config, month),
-      compensation: compensationFor(e.id).filter((w) => w.extraDays.length).map((w) => ({
-        extraDays: w.extraDays, owedMinutes: w.owedMinutes, appliedMinutes: w.appliedMinutes,
+      compensation: compensationFor(e.id).filter((w) => w.compensateDays.length).map((w) => ({
+        extraDays: w.compensateDays, owedMinutes: w.owedMinutes, appliedMinutes: w.appliedMinutes,
         weekStart: w.weekStart, weekEnd: w.weekEnd,
       })),
       days: sheet.map(({ date, row: r, kind, holiday }) => ({
@@ -560,6 +580,7 @@ export default function Overtime() {
   const closeMonth = async (e: EmployeeWithProfile) => {
     const rows = rowsByEmployee[e.id] || [];
     if (rows.some(isPending)) { toast.error('Ainda há dias pendentes. Aprove ou recuse todos antes de fechar.'); return; }
+    if (compensationFor(e.id).some((w) => w.pendingDays.length)) { toast.error('Decida as folgas extras (compensar ou não) antes de fechar.'); return; }
     setBusy(`close|${e.id}`);
     try {
       const total = Math.max(0, approvedTotal(rows) - totalCompensation(compensationFor(e.id)));
@@ -779,6 +800,7 @@ export default function Overtime() {
                 const approved = approvedTotal(rows);
                 const compWeeks = compensationFor(e.id).filter((w) => w.extraDays.length);
                 const compTotal = totalCompensation(compWeeks);
+                const compPending = compWeeks.reduce((t, w) => t + w.pendingDays.length, 0);
                 const closing = closings[e.id];
                 const isOpen = open === e.id;
                 const decisionRows = rows.filter((r) => needsDecision(r) || r.result.status === 'incomplete' || !!r.holiday);
@@ -802,6 +824,7 @@ export default function Overtime() {
                         <div className="flex items-center gap-1.5 flex-wrap justify-end">
                           {pending.length > 0 && <Badge variant="warning">{pending.length} pendente(s)</Badge>}
                           <Badge variant="success">aprovada {formatMinutes(approved)}</Badge>
+                          {compPending > 0 && <Badge variant="warning">{compPending} folga(s) extra(s) para decidir</Badge>}
                           {compTotal > 0 && <Badge variant="info">folga extra −{formatMinutes(compTotal)} · a pagar {formatMinutes(Math.max(0, approved - compTotal))}</Badge>}
                           {leftover > 0 && <Badge variant="secondary">guardado {formatMinutes(leftover)}</Badge>}
                           {closing && <Badge variant="info">{closing.sent_at ? 'folha enviada' : 'folha fechada'}</Badge>}
@@ -815,19 +838,40 @@ export default function Overtime() {
                           </Button>
 
                           {compWeeks.length > 0 && (
-                            <div className="rounded-md border border-sky-300 bg-sky-50 dark:bg-sky-950/40 p-3 text-sm space-y-1">
-                              <p className="font-medium">Folga extra compensada com hora extra</p>
+                            <div className="rounded-md border border-sky-300 bg-sky-50 dark:bg-sky-950/40 p-3 text-sm space-y-2">
+                              <p className="font-medium">Folga extra — compensar com a hora extra?</p>
                               {compWeeks.map((w) => (
-                                <p key={w.weekStart} className="text-xs">
-                                  Semana {w.weekStart.slice(8, 10)}/{w.weekStart.slice(5, 7)} a {w.weekEnd.slice(8, 10)}/{w.weekEnd.slice(5, 7)}:{' '}
-                                  folga extra em <strong>{w.extraDays.map((d) => `${d.slice(8, 10)}/${d.slice(5, 7)}`).join(', ')}</strong>{' '}
-                                  ({formatMinutes(w.owedMinutes)}) · hora extra da semana {formatMinutes(w.overtimeMinutes)} →{' '}
-                                  <strong>descontou {formatMinutes(w.appliedMinutes)}, sobrou {formatMinutes(w.remainingMinutes)}</strong>
-                                </p>
+                                <div key={w.weekStart} className="space-y-1">
+                                  <p className="text-xs text-muted-foreground">
+                                    Semana {w.weekStart.slice(8, 10)}/{w.weekStart.slice(5, 7)} a {w.weekEnd.slice(8, 10)}/{w.weekEnd.slice(5, 7)} ·
+                                    hora extra aprovada na semana: <strong>{formatMinutes(w.overtimeMinutes)}</strong>
+                                    {w.appliedMinutes > 0 && <> · descontou <strong>{formatMinutes(w.appliedMinutes)}</strong>, sobra <strong>{formatMinutes(w.remainingMinutes)}</strong></>}
+                                  </p>
+                                  {w.extraDays.map((d) => {
+                                    const dec = compDecisions[e.id]?.[d];
+                                    const k = `comp|${e.id}|${d}`;
+                                    return (
+                                      <div key={d} className="flex flex-wrap items-center gap-2 pl-2">
+                                        <span className="text-xs w-28">
+                                          {WD[new Date(`${d}T12:00:00Z`).getUTCDay()]} {d.slice(8, 10)}/{d.slice(5, 7)} ({formatMinutes(jOn(d))})
+                                        </span>
+                                        {!dec && <Badge variant="warning">decidir</Badge>}
+                                        <Button size="sm" variant={dec === 'compensar' ? 'default' : 'outline'} className="h-7"
+                                          disabled={busy === k} onClick={() => decideComp(e.id, d, 'compensar')}>
+                                          {dec === 'compensar' && <Check className="h-3.5 w-3.5 mr-1" />}Sim, compensar
+                                        </Button>
+                                        <Button size="sm" variant={dec === 'nao' ? 'default' : 'outline'} className="h-7"
+                                          disabled={busy === k} onClick={() => decideComp(e.id, d, 'nao')}>
+                                          {dec === 'nao' && <Check className="h-3.5 w-3.5 mr-1" />}Não, deixa como está
+                                        </Button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
                               ))}
                               <p className="text-xs text-muted-foreground">
-                                Não descontam: a folga semanal da escala, 1 domingo de folga no mês e feriado.
-                                Se uma folga não deve ser descontada, clique no dia e marque "Não é falta nem folga".
+                                Folga semanal da escala, 1 domingo de folga no mês e feriado nunca entram aqui.
+                                "Sim" desconta as horas do dia da hora extra da mesma semana (até zerar).
                               </p>
                             </div>
                           )}
