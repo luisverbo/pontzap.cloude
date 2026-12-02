@@ -17,7 +17,7 @@ import { isNative } from '@/lib/native';
  * tocou em "Agora não" há menos de 3 dias.
  */
 
-const DISMISS_KEY = 'pontzap-install-dismissed-at';
+const DISMISS_KEY = 'pontzap-install-dismissed-at-v2';
 const DISMISS_DAYS = 3;
 const PUBLIC_PREFIXES = ['/portal/', '/ocorrencia/', '/responder/'];
 
@@ -27,6 +27,23 @@ const isStandalone = () =>
   window.matchMedia?.('(display-mode: standalone)').matches || (navigator as any).standalone === true;
 const isIOS = () =>
   /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+/** Navegador no iPhone: cada um tem o botão Compartilhar num lugar. */
+const iosBrowser = (): 'safari' | 'chrome' | 'edge' | 'firefox' | 'other' => {
+  const ua = navigator.userAgent;
+  if (/CriOS/i.test(ua)) return 'chrome';
+  if (/EdgiOS/i.test(ua)) return 'edge';
+  if (/FxiOS/i.test(ua)) return 'firefox';
+  if (/OPiOS|GSA\/|Instagram|FBAN|FBAV|Line\//i.test(ua)) return 'other';
+  return 'safari';
+};
+const SHARE_WHERE: Record<ReturnType<typeof iosBrowser>, string> = {
+  safari: '(embaixo, no meio da barra do Safari)',
+  chrome: '(no Chrome: lá em cima, ao lado do endereço do site — ou no menu ⋯ embaixo, em "Compartilhar")',
+  edge: '(no Edge: no menu ⋯ embaixo, em "Compartilhar")',
+  firefox: '(no Firefox: no menu ☰ embaixo, em "Compartilhar")',
+  other: '(se não achar, abra este site no Safari)',
+};
+
 const isMobile = () => isIOS() || /android|mobile/i.test(navigator.userAgent);
 
 const recentlyDismissed = () => {
@@ -44,6 +61,7 @@ export function InstallAppPrompt() {
   const [hidden, setHidden] = useState(true);
   const [installing, setInstalling] = useState(false);
   const ios = isIOS();
+  const browser = ios ? iosBrowser() : 'safari';
 
   useEffect(() => {
     const onReady = () => setDeferred((window as any).__pontzapInstallEvent || null);
@@ -105,7 +123,7 @@ export function InstallAppPrompt() {
           <ol className="mt-3 space-y-2 text-sm">
             <li className="flex items-center gap-2">
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary text-xs font-bold">1</span>
-              <span>Toque em <Share className="h-4 w-4 text-primary inline align-text-bottom" /> <strong>Compartilhar</strong> (embaixo, no Safari)</span>
+              <span>Toque em <Share className="h-4 w-4 text-primary inline align-text-bottom" /> <strong>Compartilhar</strong> {SHARE_WHERE[browser]}</span>
             </li>
             <li className="flex items-center gap-2">
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary text-xs font-bold">2</span>
