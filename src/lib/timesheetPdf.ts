@@ -28,6 +28,8 @@ export interface TimesheetData {
   month: string;           // YYYY-MM
   journeyLabel: string;    // "42h semanais (8h24 por dia)"
   days: TimesheetDay[];
+  /** Semanas com folga extra: as horas saem da hora extra aprovada. */
+  compensation?: { weekStart: string; weekEnd: string; extraDays: string[]; owedMinutes: number; appliedMinutes: number }[];
 }
 
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
@@ -158,19 +160,34 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
   doc.setDrawColor(13, 148, 136);
   doc.setLineWidth(0.5);
   const hoursTop = y - 5;
-  doc.roundedRect(14, y - 5, 150, 24, 2, 2, 'S');
+  const comp = (d.compensation || []).reduce((t, w) => t + w.appliedMinutes, 0);
+  const payable = Math.max(0, totalOvertime - comp);
+  const boxH = comp > 0 ? 36 : 24;
+  doc.roundedRect(14, y - 5, 150, boxH, 2, 2, 'S');
   doc.setLineWidth(0.2);
   doc.setFontSize(10);
   doc.setFont('helvetica', 'normal');
   doc.text('Horas normais (jornada):', 18, y + 1);
   doc.text(formatMinutes(totalNormal), 112, y + 1);
+  let ly = y + 7;
+  if (comp > 0) {
+    doc.text('Horas extras aprovadas:', 18, ly);
+    doc.text(formatMinutes(totalOvertime), 112, ly);
+    ly += 6;
+    doc.setTextColor(37, 99, 175);
+    doc.text('(-) Compensação de folga extra:', 18, ly);
+    doc.text(`- ${formatMinutes(comp)}`, 112, ly);
+    doc.setTextColor(0);
+    ly += 6;
+  }
   doc.setFont('helvetica', 'bold');
-  doc.text('Horas extras a pagar (aprovadas):', 18, y + 7);
-  doc.text(formatMinutes(totalOvertime), 112, y + 7);
+  doc.text(comp > 0 ? 'Horas extras a pagar:' : 'Horas extras a pagar (aprovadas):', 18, ly);
+  doc.text(formatMinutes(payable), 112, ly);
+  ly += 6;
   doc.setFont('helvetica', 'normal');
-  doc.text('Total de horas do mês:', 18, y + 13);
-  doc.text(formatMinutes(totalNormal + totalOvertime), 112, y + 13);
-  y += 24;
+  doc.text('Total de horas do mês:', 18, ly);
+  doc.text(formatMinutes(totalNormal + totalOvertime), 112, ly);
+  y += boxH;
 
   // Resumo de dias do mês — tabela organizada, uma linha por item.
   const dd = (r: TimesheetDay) => `${r.date.slice(8, 10)}/${r.date.slice(5, 7)}`;
@@ -186,6 +203,14 @@ export function buildTimesheetPdf(d: TimesheetData): Blob {
     { label: 'Faltas', count: absences.length, detail: absences.map(dd).join(', '), color: [200, 40, 40] },
     { label: 'Folgas', count: daysOff.length, detail: daysOff.map(dd).join(', '), color: [37, 99, 175] },
   ];
+  const compWeeks = (d.compensation || []).filter((w) => w.extraDays.length);
+  if (compWeeks.length) {
+    const ddd = (x: string) => `${x.slice(8, 10)}/${x.slice(5, 7)}`;
+    items.push({
+      label: 'Folgas extras', count: compWeeks.reduce((t, w) => t + w.extraDays.length, 0), color: [99, 102, 241],
+      detail: compWeeks.map((w) => `${w.extraDays.map(ddd).join(', ')} (- ${formatMinutes(w.appliedMinutes)} da hora extra)`).join(';  '),
+    });
+  }
   // Fica ao lado do quadro de horas (mesma altura), para caber na página.
   const boxX = 172;
   const boxW = W - 14 - boxX;

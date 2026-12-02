@@ -19,6 +19,7 @@ import {
   type DayResult, type DaySchedule, type DayPunches,
 } from '@/lib/overtime';
 import { buildTimesheetPdf } from '@/lib/timesheetPdf';
+import { computeFolgaCompensation, totalCompensation, type WeekCompensation } from '@/lib/folgaCompensation';
 import { toast } from 'sonner';
 import {
   Timer, Settings, Check, X, Loader2, ChevronDown, ChevronRight, FileCheck2, Send, AlertTriangle, PiggyBank, Pencil,
@@ -160,6 +161,7 @@ export default function Overtime() {
   const [holidayFor, setHolidayFor] = useState<string | null>(null); // data sendo marcada
   const [holidayName, setHolidayName] = useState('');
   const [sheetByEmployee, setSheetByEmployee] = useState<Record<string, SheetDay[]>>({});
+  const [weeklyOffByEmployee, setWeeklyOffByEmployee] = useState<Record<string, number[]>>({});
   const [markFor, setMarkFor] = useState<{ employeeId: string; name: string; day: SheetDay } | null>(null);
   const [preview, setPreview] = useState<{ url: string; name: string; pending: number; pendingMinutes: number } | null>(null);
   const [sendOpen, setSendOpen] = useState(false);
@@ -212,6 +214,7 @@ export default function Overtime() {
       const allDates: string[] = [];
       for (let d = 1; d <= Number(last.slice(8, 10)); d++) allDates.push(`${month}-${String(d).padStart(2, '0')}`);
       const sheets: Record<string, SheetDay[]> = {};
+      const weeklyOff: Record<string, number[]> = {};
       const holidayByDate = new Map<string, string>();
       (hols || []).filter((h: any) => !h.company_id || h.company_id === cid)
         .forEach((h: any) => holidayByDate.set(h.date, h.name));
@@ -292,6 +295,7 @@ export default function Overtime() {
         const rowByDate = new Map(rows.map((r) => [r.date, r]));
         const empFixed = (fixed || []).filter((f: any) => f.employee_id === e.id);
         const flexible = !!(e as any).flexible_schedule;
+        weeklyOff[e.id] = [...new Set(empFixed.filter((f: any) => !f.works).map((f: any) => Number(f.day_of_week)))];
         sheets[e.id] = allDates.map((date) => {
           const row = rowByDate.get(date);
           const holiday = holidayByDate.get(date);
@@ -314,6 +318,7 @@ export default function Overtime() {
       }
       setRowsByEmployee(out);
       setSheetByEmployee(sheets);
+      setWeeklyOffByEmployee(weeklyOff);
       setClosings(Object.fromEntries((closed || []).map((c: any) => [c.employee_id, c as Closing])));
     } catch (err) {
       console.error(err);
@@ -502,6 +507,17 @@ export default function Overtime() {
     }
   };
 
+  // ------------------------------------------------------------- compensação
+  /** Folga extra na semana desconta da hora extra aprovada daquela semana. */
+  const compensationFor = (employeeId: string): WeekCompensation[] =>
+    computeFolgaCompensation((sheetByEmployee[employeeId] || []).map((d) => ({
+      date: d.date,
+      kind: d.kind,
+      holiday: d.holiday,
+      approvedOvertime: d.row?.review?.status === 'approved' && !d.row.stale ? d.row.review.approved_minutes : 0,
+      journey: jOn(d.date),
+    })), weeklyOffByEmployee[employeeId] || []);
+
   // ------------------------------------------------------------- folha
   const buildPdfFor = (e: EmployeeWithProfile) => {
     const sheet = sheetByEmployee[e.id] || [];
@@ -512,6 +528,10 @@ export default function Overtime() {
       cpf: (e as any).cpf, pis: (e as any).pis, position: (e as any).position,
       month,
       journeyLabel: journeyLabelFor(config, month),
+      compensation: compensationFor(e.id).filter((w) => w.extraDays.length).map((w) => ({
+        extraDays: w.extraDays, owedMinutes: w.owedMinutes, appliedMinutes: w.appliedMinutes,
+        weekStart: w.weekStart, weekEnd: w.weekEnd,
+      })),
       days: sheet.map(({ date, row: r, kind, holiday }) => ({
         date,
         entry: r?.punches.entry, lunchOut: r?.punches.lunchOut, lunchIn: r?.punches.lunchIn, exit: r?.punches.exit,
@@ -542,7 +562,7 @@ export default function Overtime() {
     if (rows.some(isPending)) { toast.error('Ainda há dias pendentes. Aprove ou recuse todos antes de fechar.'); return; }
     setBusy(`close|${e.id}`);
     try {
-      const total = approvedTotal(rows);
+      const total = Math.max(0, approvedTotal(rows) - totalCompensation(compensationFor(e.id)));
       const blob = buildPdfFor(e);
       const firstName = (e.profile?.name || 'funcionario').split(' ')[0].toLowerCase().normalize('NFD').replace(/[^a-z]/g, '');
       const path = `${companyId}/${month}/${firstName}-${e.id.slice(0, 8)}-${randomToken().slice(0, 8)}.pdf`;
@@ -559,7 +579,7 @@ export default function Overtime() {
         sent_at: null,
       } as any, { onConflict: 'employee_id,month' });
       if (error) throw error;
-      toast.success(`Folha de ${e.profile?.name?.split(' ')[0]} fechada: ${formatMinutes(total)} de hora extra aprovada.`);
+      toast.success(`Folha de ${e.profile?.name?.split(' ')[0]} fechada: ${formatMinutes(total)} de hora extra a pagar.`);
       await load();
     } catch (err: any) {
       toast.error(`Erro ao fechar a folha: ${err?.message || 'desconhecido'}`);
@@ -757,6 +777,8 @@ export default function Overtime() {
                 const pending = rows.filter(isPending);
                 const leftover = rows.reduce((s, r) => s + (r.review?.leftover_mode === 'exact' || r.review?.leftover_mode === 'hour' ? 0 : r.result.leftoverMinutes), 0);
                 const approved = approvedTotal(rows);
+                const compWeeks = compensationFor(e.id).filter((w) => w.extraDays.length);
+                const compTotal = totalCompensation(compWeeks);
                 const closing = closings[e.id];
                 const isOpen = open === e.id;
                 const decisionRows = rows.filter((r) => needsDecision(r) || r.result.status === 'incomplete' || !!r.holiday);
@@ -780,6 +802,7 @@ export default function Overtime() {
                         <div className="flex items-center gap-1.5 flex-wrap justify-end">
                           {pending.length > 0 && <Badge variant="warning">{pending.length} pendente(s)</Badge>}
                           <Badge variant="success">aprovada {formatMinutes(approved)}</Badge>
+                          {compTotal > 0 && <Badge variant="info">folga extra −{formatMinutes(compTotal)} · a pagar {formatMinutes(Math.max(0, approved - compTotal))}</Badge>}
                           {leftover > 0 && <Badge variant="secondary">guardado {formatMinutes(leftover)}</Badge>}
                           {closing && <Badge variant="info">{closing.sent_at ? 'folha enviada' : 'folha fechada'}</Badge>}
                         </div>
@@ -790,6 +813,24 @@ export default function Overtime() {
                           <Button size="sm" variant="outline" onClick={() => { setHolidayFor(`${month}-01`); setHolidayName(''); }}>
                             🎌 Marcar um dia como feriado
                           </Button>
+
+                          {compWeeks.length > 0 && (
+                            <div className="rounded-md border border-sky-300 bg-sky-50 dark:bg-sky-950/40 p-3 text-sm space-y-1">
+                              <p className="font-medium">Folga extra compensada com hora extra</p>
+                              {compWeeks.map((w) => (
+                                <p key={w.weekStart} className="text-xs">
+                                  Semana {w.weekStart.slice(8, 10)}/{w.weekStart.slice(5, 7)} a {w.weekEnd.slice(8, 10)}/{w.weekEnd.slice(5, 7)}:{' '}
+                                  folga extra em <strong>{w.extraDays.map((d) => `${d.slice(8, 10)}/${d.slice(5, 7)}`).join(', ')}</strong>{' '}
+                                  ({formatMinutes(w.owedMinutes)}) · hora extra da semana {formatMinutes(w.overtimeMinutes)} →{' '}
+                                  <strong>descontou {formatMinutes(w.appliedMinutes)}, sobrou {formatMinutes(w.remainingMinutes)}</strong>
+                                </p>
+                              ))}
+                              <p className="text-xs text-muted-foreground">
+                                Não descontam: a folga semanal da escala, 1 domingo de folga no mês e feriado.
+                                Se uma folga não deve ser descontada, clique no dia e marque "Não é falta nem folga".
+                              </p>
+                            </div>
+                          )}
 
                           {/* Todos os dias do mês — clique para marcar falta ou folga */}
                           <div>
