@@ -75,7 +75,9 @@ serve(async (req: Request): Promise<Response> => {
       return json({ error: "Esta conta é de administrador; a senha só pode ser trocada pelo próprio dono." }, 403);
     }
 
-    const { error: updErr } = await db.auth.admin.updateUserById(employee.user_id, { password });
+    const { error: updErr } = // email_confirm: cadastros antigos sem e-mail confirmado não conseguem
+    // entrar ("Email not confirmed") — trocar a senha já resolve isso.
+    await db.auth.admin.updateUserById(employee.user_id, { password, email_confirm: true });
     if (updErr) return json({ error: `Não foi possível trocar a senha: ${updErr.message}` }, 500);
 
     // Trilha de auditoria (sem a senha, claro)
