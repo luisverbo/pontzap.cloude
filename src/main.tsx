@@ -18,4 +18,14 @@ if (isNative) {
   });
 }
 
+// Guarda o pedido de instalação do navegador (Android) para o aviso
+// "Instale o app" poder abrir o instalador com um toque.
+if (!isNative) {
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    (window as any).__pontzapInstallEvent = e;
+    window.dispatchEvent(new Event("pontzap-install-ready"));
+  });
+}
+
 createRoot(document.getElementById("root")!).render(<App />);

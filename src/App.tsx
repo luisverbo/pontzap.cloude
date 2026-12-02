@@ -47,6 +47,7 @@ import BlockedAccess from "./pages/BlockedAccess";
 import NotFound from "./pages/NotFound";
 import { Loader2 } from "lucide-react";
 import { isNative } from "@/lib/native";
+import { InstallAppPrompt } from "@/components/InstallAppPrompt";
 
 const queryClient = new QueryClient();
 
@@ -426,6 +427,7 @@ const App = () => (
       <BrowserRouter>
         <AuthProvider>
           <AppRoutes />
+          <InstallAppPrompt />
         </AuthProvider>
       </BrowserRouter>
     </TooltipProvider>
