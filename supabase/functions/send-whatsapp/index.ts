@@ -82,6 +82,24 @@ const handler = async (req: Request): Promise<Response> => {
       );
     }
 
+    // Um aviso por batida: o servidor (register-clock) e o app podem pedir o
+    // envio; quem "pegar" o registro primeiro envia, o outro não repete.
+    const { data: claimed } = await supabase
+      .from("clock_records")
+      .update({ notified_at: new Date().toISOString() })
+      .eq("id", clockRecordId)
+      .is("notified_at", null)
+      .select("id");
+    if (!claimed || claimed.length === 0) {
+      console.log(`Notification already sent for ${clockRecordId}`);
+      return new Response(
+        JSON.stringify({ success: true, message: "Already notified" }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+    const releaseClaim = () =>
+      supabase.from("clock_records").update({ notified_at: null }).eq("id", clockRecordId);
+
     const { data: profile } = await supabase
       .from("profiles")
       .select("name, email")
@@ -135,6 +153,7 @@ const handler = async (req: Request): Promise<Response> => {
 
     const evolutionConfig = await getEvolutionConfig(supabase);
     if (!evolutionConfig) {
+      await releaseClaim();
       console.error("Evolution API credentials not configured (EVOLUTION_API_URL, EVOLUTION_API_KEY, EVOLUTION_INSTANCE)");
       return new Response(
         JSON.stringify({ error: "Evolution API credentials not configured" }),
@@ -179,6 +198,8 @@ const handler = async (req: Request): Promise<Response> => {
     const failCount = results.filter((r) => !r.success).length;
 
     console.log(`Notifications sent: ${successCount} success, ${failCount} failed`);
+    // Nada saiu: libera para uma nova tentativa (ex.: o app chama de novo).
+    if (eligibleRecipients.length > 0 && successCount === 0) await releaseClaim();
 
     return new Response(
       JSON.stringify({ success: true, sent: successCount, failed: failCount, details: results }),

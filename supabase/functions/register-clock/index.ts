@@ -253,6 +253,25 @@ serve(async (req: Request): Promise<Response> => {
       return json({ error: "Erro ao registrar ponto" }, 500);
     }
 
+    // 6a. Aviso no WhatsApp disparado pelo SERVIDOR: não depende do celular
+    // do guardião continuar aberto/com sinal depois de bater o ponto.
+    // (send-whatsapp garante um aviso só, mesmo que o app também peça.)
+    try {
+      const notify = fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/send-whatsapp`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ clockRecordId: record.id, type, method }),
+      }).catch((e) => console.error("notify error:", e));
+      // deno-lint-ignore no-explicit-any
+      const rt = (globalThis as any).EdgeRuntime;
+      if (rt?.waitUntil) rt.waitUntil(notify);
+    } catch (e) {
+      console.error("notify setup error:", e);
+    }
+
     // 6b. Upload the selfie (best-effort — never blocks the punch)
     if (photo && typeof photo === "string" && photo.startsWith("data:")) {
       try {
