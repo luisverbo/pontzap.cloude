@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { format } from 'date-fns';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -159,14 +159,20 @@ export default function ClockIn() {
 
   // Lembrete "esqueceu de bater o ponto": agenda notificações locais para a
   // próxima semana conforme a escala (só no app nativo)…
+  const enteredTodayRef = useRef(false);
   useEffect(() => {
-    if (isNative && employeeData?.id) scheduleForgotAlerts(employeeData.id);
+    if (!isNative || !employeeData?.id) return;
+    // Se a entrada foi batida enquanto o agendamento carregava, cancela de novo.
+    scheduleForgotAlerts(employeeData.id).then(() => {
+      if (enteredTodayRef.current) cancelTodayForgotAlert();
+    });
   }, [employeeData?.id]);
 
   // …e silencia o lembrete de hoje assim que a entrada do dia existir
   // (cobre QR, GPS, almoço e até a sincronização offline).
   useEffect(() => {
-    if (isNative && todayRecords.some((r) => r.type === 'entry')) cancelTodayForgotAlert();
+    enteredTodayRef.current = todayRecords.some((r) => r.type === 'entry');
+    if (isNative && enteredTodayRef.current) cancelTodayForgotAlert();
   }, [todayRecords]);
   const { online, syncing, pendingCount, syncPendingRecords, updatePendingCount } = useOfflineSync();
 

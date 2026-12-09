@@ -47,6 +47,20 @@ export async function scheduleForgotAlerts(employeeId: string): Promise<void> {
         .gte('date', new Date().toISOString().slice(0, 10)),
     ]);
 
+    // Já bateu a entrada hoje? Então não agenda o lembrete de hoje.
+    // (Sem isso, o agendamento — que termina depois de o app abrir — trazia
+    // de volta o lembrete que já tinha sido cancelado.)
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const { data: todayEntry } = await supabase
+      .from('clock_records')
+      .select('id')
+      .eq('employee_id', employeeId)
+      .eq('type', 'entry')
+      .gte('timestamp', startOfToday.toISOString())
+      .limit(1);
+    const enteredToday = (todayEntry || []).length > 0;
+
     const fixedByDow = new Map((fixed || []).map((s: any) => [s.day_of_week, s]));
     const punctualByDate = new Map((punctual || []).map((s: any) => [s.date, s]));
 
@@ -57,6 +71,7 @@ export async function scheduleForgotAlerts(employeeId: string): Promise<void> {
       const dateStr = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
       const sched: any = punctualByDate.get(dateStr) || fixedByDow.get(day.getDay());
       if (!sched || sched.works === false || !sched.start_time) continue;
+      if (i === 0 && enteredToday) continue;
 
       const [h, m] = String(sched.start_time).split(':').map(Number);
       const fireAt = new Date(day);
