@@ -14,6 +14,8 @@
 // Botões são respostas rápidas (máx. 3, até 25 caracteres). O clique abre a
 // janela de 24 h: a partir dali o sistema manda texto livre de graça.
 
+import { APP_URL } from "./appUrl.ts";
+
 export interface TemplateDef {
   name: string;
   /** Para que serve — aparece no Painel Master. */
@@ -33,6 +35,9 @@ export interface TemplateDef {
 }
 
 const FUNCTIONS_URL = `${(Deno.env.get("SUPABASE_URL") ?? "").replace(/\/$/, "")}/functions/v1`;
+
+// Link do portal da parceira (página do app, não função).
+const PORTAL_BASE = APP_URL;
 
 export const TEMPLATE_LANGUAGE = "pt_BR";
 const FOOTER = "PONTZAP · ponto eletrônico";
@@ -253,6 +258,34 @@ export const TEMPLATES = {
       "Troca de folga entre guardiões da escala: {{1}} passou a folgar {{2}} e {{3}} passou a folgar {{4}}. " +
       "A troca foi pedida por {{1}} e aceita por {{3}}, sem necessidade de aprovação.",
     examples: ["João da Silva", "sáb 05/12", "Maria Souza", "qua 02/12"],
+    footer: FOOTER,
+    buttons: ["Ok, ciente"],
+  },
+
+  parceira_escala: {
+    name: "pontzap_parceira_escala",
+    purpose: "Escala de coberturas enviada à empresa parceira (análise ou aprovada)",
+    audience: "Dono da empresa parceira",
+    body:
+      "A empresa {{1}} enviou a escala de coberturas de {{2}} com {{3}} dias para cobrir. " +
+      "Situação: {{4}}. Abra pelo botão abaixo para ver os dias, os condomínios e escolher os folguistas.",
+    examples: ["Aqualife Piscinas", "dezembro de 2026", "18", "aguardando a sua confirmação"],
+    footer: FOOTER,
+    urlButton: {
+      text: "Abrir escala",
+      url: `${PORTAL_BASE}/parceiro/{{1}}`,
+      example: `${PORTAL_BASE}/parceiro/3f2a9c1e`,
+    },
+  },
+
+  parceira_confirmou: {
+    name: "pontzap_parceira_confirmou",
+    purpose: "Aviso à empresa: a parceira confirmou a escala de coberturas",
+    audience: "Dono da empresa",
+    body:
+      "A empresa parceira {{1}} confirmou a escala de coberturas de {{2}}. Alterações feitas por ela: {{3}}. " +
+      "Abra o PONTZAP em Escala 5x2 para aprovar e publicar para os funcionários.",
+    examples: ["Folga Fácil Serviços", "dezembro de 2026", "2 folguistas trocados"],
     footer: FOOTER,
     buttons: ["Ok, ciente"],
   },

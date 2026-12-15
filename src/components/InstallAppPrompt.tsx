@@ -19,7 +19,7 @@ import { isNative } from '@/lib/native';
 
 const DISMISS_KEY = 'pontzap-install-dismissed-at-v2';
 const DISMISS_DAYS = 3;
-const PUBLIC_PREFIXES = ['/portal/', '/ocorrencia/', '/responder/'];
+const PUBLIC_PREFIXES = ['/portal/', '/ocorrencia/', '/responder/', '/parceiro/'];
 
 type BIPEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
 

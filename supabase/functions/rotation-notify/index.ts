@@ -1,9 +1,14 @@
 // Envia a escala rotativa do mês no WhatsApp.
 //
-//   POST { planId, mode: "all" | "changed" }
+//   POST { planId, mode: "all" | "changed" | "partner_review" }
 //
 //   all     → manda para todo mundo da escala (primeira publicação)
 //   changed → manda só para quem teve a escala alterada desde o último envio
+//   partner_review → manda SÓ para as empresas parceiras analisarem
+//                    (funcionários ainda não recebem nada)
+//
+// Empresas parceiras: o dono recebe a lista de coberturas da empresa dele com
+// o link do portal; os folguistas dela recebem os próprios dias, como os nossos.
 //
 // Também é chamada pelo próprio servidor (service role) depois de uma troca
 // de folga entre guardiões.
@@ -70,7 +75,7 @@ serve(async (req: Request): Promise<Response> => {
 
     const body = await req.json().catch(() => ({}));
     const planId = String(body?.planId || "");
-    const mode = body?.mode === "changed" ? "changed" : "all";
+    const mode = body?.mode === "changed" ? "changed" : body?.mode === "partner_review" ? "partner_review" : "all";
     if (!planId) return json({ error: "planId é obrigatório." }, 400);
 
     const { data: plan } = await db.from("rotation_plans").select("*").eq("id", planId).maybeSingle();
@@ -98,13 +103,18 @@ serve(async (req: Request): Promise<Response> => {
     const floaterCfg: { employee_id: string }[] = config.floaters || [];
 
     const { data: offs } = await db.from("day_offs")
-      .select("employee_id, substitute_id, date, cover_location_id")
+      .select("employee_id, substitute_id, partner_id, date, cover_location_id")
       .eq("rotation_plan_id", planId)
       .order("date", { ascending: true });
 
+    // Folguistas = os escolhidos na geração + os que a parceira escalou
+    const floaterIds = [...new Set([
+      ...floaterCfg.map((f) => f.employee_id),
+      ...(offs || []).map((o: any) => o.substitute_id).filter(Boolean),
+    ])] as string[];
     const empIds = [...new Set([
       ...guardianCfg.map((g) => g.employee_id),
-      ...floaterCfg.map((f) => f.employee_id),
+      ...floaterIds,
     ])];
     const { data: emps } = await db.from("employees").select("id, user_id").in("id", empIds);
     const userIds = (emps || []).map((e: any) => e.user_id).filter(Boolean);
@@ -117,9 +127,17 @@ serve(async (req: Request): Promise<Response> => {
 
     const locIds = [...new Set((offs || []).map((o: any) => o.cover_location_id).filter(Boolean))];
     const { data: locs } = locIds.length
-      ? await db.from("locations").select("id, name").in("id", locIds)
+      ? await db.from("locations").select("id, name, cover_start_time, cover_end_time").in("id", locIds)
       : { data: [] as any[] };
     const locName = new Map((locs || []).map((l: any) => [l.id, l.name]));
+    const locHours = new Map((locs || []).map((l: any) => [l.id,
+      l.cover_start_time && l.cover_end_time ? ` ${String(l.cover_start_time).slice(0, 5)}–${String(l.cover_end_time).slice(0, 5)}` : ""]));
+
+    const partnerIds = [...new Set((offs || []).map((o: any) => o.partner_id).filter(Boolean))] as string[];
+    const { data: partnerRows } = partnerIds.length
+      ? await db.from("partner_companies").select("id, name, whatsapp, portal_token").in("id", partnerIds)
+      : { data: [] as any[] };
+    const partnerName = new Map((partnerRows || []).map((p: any) => [p.id, p.name]));
 
     const { data: company } = await db.from("companies").select("name").eq("id", plan.company_id).maybeSingle();
     const companyName = company?.name || "sua empresa";
@@ -137,6 +155,45 @@ serve(async (req: Request): Promise<Response> => {
     if (!waConfig) return json({ error: "WhatsApp não configurado no Painel Master." }, 400);
 
     const report = { sent: 0, skipped: 0, noPhone: [] as string[], failed: [] as string[] };
+
+    // --- Empresas parceiras: lista das coberturas dela + link do portal ---
+    const notifyPartners = async (situation: string, title: string) => {
+      const notified = (plan.partner_notified || {}) as Record<string, string>;
+      for (const p of partnerRows || []) {
+        const mine = (offs || []).filter((o: any) => o.partner_id === p.id);
+        const lines = mine.map((o: any) =>
+          `• ${dayLabel(o.date)} — ${locName.get(o.cover_location_id) || "condomínio"}${locHours.get(o.cover_location_id) || ""}` +
+          ` · ${o.substitute_id ? nameOf(o.substitute_id) : "folguista a definir"}`);
+        const content = `${situation}|${lines.join("|")}`;
+        const hash = await sha256(content);
+        if (mode === "changed" && notified[p.id] === hash) { report.skipped++; continue; }
+        if (!p.whatsapp?.trim()) { report.noPhone.push(p.name); continue; }
+        const text = [
+          title, `${companyName} · ${monthLabel}`, ``,
+          ...(lines.length ? lines : ["Nenhuma cobertura neste mês."]), ``,
+          `Situação: ${situation}.`,
+          `Abra o portal: ${Deno.env.get("PUBLIC_APP_URL") || "https://pontzap-cloude.vercel.app"}/parceiro/${p.portal_token}`,
+        ].join("\n");
+        const ok = await sendNotification(db, waConfig, p.whatsapp, text, {
+          template: "parceira_escala",
+          params: [companyName, monthLabel, String(mine.length), situation],
+          urlSuffix: p.portal_token,
+        });
+        if (ok) { report.sent++; notified[p.id] = hash; } else report.failed.push(p.name);
+      }
+      await db.from("rotation_plans").update({ partner_notified: notified }).eq("id", planId);
+    };
+
+    if (mode === "partner_review") {
+      if (!partnerRows?.length) return json({ error: "Esta escala não tem coberturas de empresa parceira." }, 400);
+      await db.from("rotation_plans").update({
+        status: "partner_review", partner_sent_at: new Date().toISOString(),
+        partner_confirmed_at: null, partner_changes: [],
+      }).eq("id", planId);
+      plan.partner_notified = {};
+      await notifyPartners("aguardando a sua confirmação", "📋 *PONTZAP — Escala para você analisar*");
+      return json({ success: true, ...report });
+    }
 
     const deliver = async (
       employeeId: string,
@@ -167,7 +224,8 @@ serve(async (req: Request): Promise<Response> => {
     // --- Guardiões ---
     for (const g of guardianCfg) {
       const mine = (offs || []).filter((o: any) => o.employee_id === g.employee_id);
-      const lines = mine.map((o: any) => `• ${dayLabel(o.date)}${o.substitute_id ? ` — cobertura: ${nameOf(o.substitute_id)}` : ""}`);
+      const lines = mine.map((o: any) => `• ${dayLabel(o.date)}${o.substitute_id ? ` — cobertura: ${nameOf(o.substitute_id)}`
+        : o.partner_id ? ` — cobertura: ${partnerName.get(o.partner_id) || "empresa parceira"}` : ""}`);
       const content = `${fixedOffLabel(g.off_weekdays)}|${lines.join("|")}`;
       const summary = mine.map((o: any) => dayLabel(o.date)).join(", ") || "nenhuma neste mês";
       await deliver(
@@ -187,10 +245,11 @@ serve(async (req: Request): Promise<Response> => {
     }
 
     // --- Folguistas ---
-    for (const f of floaterCfg) {
+    for (const fid of floaterIds) {
+      const f = { employee_id: fid };
       const mine = (offs || []).filter((o: any) => o.substitute_id === f.employee_id);
       const lines = mine.map((o: any) =>
-        `• ${dayLabel(o.date)} — ${locName.get(o.cover_location_id) || "local a definir"} (folga de ${nameOf(o.employee_id)})`);
+        `• ${dayLabel(o.date)} — ${locName.get(o.cover_location_id) || "local a definir"}${locHours.get(o.cover_location_id) || ""} (folga de ${nameOf(o.employee_id)})`);
       const content = lines.join("|");
       await deliver(
         f.employee_id, "floater", content,
@@ -208,6 +267,11 @@ serve(async (req: Request): Promise<Response> => {
           buttons: ["@details"],
         },
       );
+    }
+
+    if (partnerRows?.length) {
+      await notifyPartners("escala aprovada — os folguistas escolhidos já receberam os seus dias",
+        "✅ *PONTZAP — Escala aprovada*");
     }
 
     if (plan.status !== "published") {

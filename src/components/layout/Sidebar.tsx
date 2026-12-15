@@ -36,6 +36,7 @@ import {
   MessageSquareText,
   CalendarRange,
   Timer,
+  Handshake,
 } from 'lucide-react';
 
 interface NavItem {
@@ -91,6 +92,7 @@ const navGroups: NavGroup[] = [
       { label: 'Feriados', href: '/feriados', icon: <CalendarDays className="h-4 w-4" />, roles: ['admin'] },
       { label: 'Escala de Folgas', href: '/folgas', icon: <CalendarOff className="h-4 w-4" />, roles: ['admin'] },
       { label: 'Escala 5x2', href: '/escala-5x2', icon: <CalendarRange className="h-4 w-4" />, roles: ['admin'] },
+      { label: 'Empresas Parceiras', href: '/parceiras', icon: <Handshake className="h-4 w-4" />, roles: ['admin'] },
     ],
   },
   {

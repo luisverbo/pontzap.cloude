@@ -38,12 +38,25 @@ const nextMonth = () => {
 
 interface GuardianCfg { employee_id: string; selected: boolean; off_weekdays: number[] }
 interface FloaterCfg { employee_id: string; selected: boolean; days_per_week: number; off_weekdays: number[] }
+/** Empresa parceira entra na escala como um "folguista" com várias pessoas. */
+interface PartnerCfg { partner_id: string; selected: boolean; days_per_week: number; per_day: number; off_weekdays: number[] }
+interface PartnerInfo { id: string; name: string; staff: { id: string; name: string }[] }
 
+type PlanStatus = 'draft' | 'partner_review' | 'partner_confirmed' | 'published';
 interface Plan {
   id: string;
-  status: 'draft' | 'published';
+  status: PlanStatus;
   published_at: string | null;
+  partner_sent_at?: string | null;
+  partner_confirmed_at?: string | null;
+  partner_note?: string | null;
+  partner_changes?: { date: string; location: string; from: string; to: string }[];
 }
+
+const PARTNER_PREFIX = 'partner:';
+const isPartnerSlot = (floaterId: string) => floaterId.startsWith(PARTNER_PREFIX);
+const partnerIdOf = (floaterId: string) => floaterId.slice(PARTNER_PREFIX.length);
+const slotKey = (guardianId: string, date: string) => `${guardianId}|${date}`;
 
 function WeekdayChips({ value, onChange }: { value: number[]; onChange: (v: number[]) => void }) {
   return (
@@ -77,6 +90,10 @@ export default function RotationSchedule() {
 
   const [guardians, setGuardians] = useState<GuardianCfg[]>([]);
   const [floaters, setFloaters] = useState<FloaterCfg[]>([]);
+  const [partners, setPartners] = useState<PartnerInfo[]>([]);
+  const [partnerCfgs, setPartnerCfgs] = useState<PartnerCfg[]>([]);
+  /** Folguista da parceira escolhido para cada cobertura (guardião|data → funcionário). */
+  const [partnerPick, setPartnerPick] = useState<Record<string, string | null>>({});
   const [blockedByEmployee, setBlockedByEmployee] = useState<Record<string, string[]>>({});
   const [previousWeekday, setPreviousWeekday] = useState<Record<string, number>>({});
 
@@ -90,11 +107,14 @@ export default function RotationSchedule() {
   const [editing, setEditing] = useState<{ guardianId: string; week: PlanWeek } | null>(null);
   const [editDate, setEditDate] = useState('');
   const [editFloater, setEditFloater] = useState('');
+  const [editPick, setEditPick] = useState<string>('');
 
   const weeks = useMemo(() => weeksOfMonth(month), [month]);
   const nameOf = useCallback(
-    (id: string) => employees.find((e) => e.id === id)?.profile?.name || 'Funcionário',
-    [employees],
+    (id: string) => (isPartnerSlot(id)
+      ? partners.find((p) => p.id === partnerIdOf(id))?.name || 'Empresa parceira'
+      : employees.find((e) => e.id === id)?.profile?.name || 'Funcionário'),
+    [employees, partners],
   );
   const primaryLocationOf = useCallback((id: string) => {
     const e = employees.find((x) => x.id === id);
@@ -126,9 +146,29 @@ export default function RotationSchedule() {
       // Escala já salva para o mês?
       const { data: existing } = await supabase
         .from('rotation_plans' as any).select('*').eq('company_id', cid).eq('month', `${month}-01`).maybeSingle();
-      const cfg = ((existing as any)?.config || {}) as { guardians?: any[]; floaters?: any[] };
+      const cfg = ((existing as any)?.config || {}) as { guardians?: any[]; floaters?: any[]; partners?: any[] };
 
-      setGuardians(active.filter((e) => e.type !== 'substitute').map((e) => {
+      // Empresas parceiras e os folguistas de cada uma
+      const { data: partnerRows } = await supabase.from('partner_companies' as any)
+        .select('id, name').eq('company_id', cid).eq('is_active', true).order('name');
+      const partnerList: PartnerInfo[] = (partnerRows || []).map((p: any) => ({
+        id: p.id, name: p.name,
+        staff: active.filter((e) => (e as any).partner_id === p.id)
+          .map((e) => ({ id: e.id, name: e.profile?.name || 'Folguista' })),
+      }));
+      setPartners(partnerList);
+      setPartnerCfgs(partnerList.map((p) => {
+        const saved = cfg.partners?.find((x: any) => x.partner_id === p.id);
+        return {
+          partner_id: p.id,
+          selected: existing ? !!saved : false,
+          days_per_week: saved?.days_per_week ?? 7,
+          per_day: saved?.per_day ?? Math.max(1, p.staff.length),
+          off_weekdays: saved?.off_weekdays ?? [],
+        };
+      }));
+
+      setGuardians(active.filter((e) => e.type !== 'substitute' && !(e as any).partner_id).map((e) => {
         const saved = cfg.guardians?.find((g) => g.employee_id === e.id);
         return {
           employee_id: e.id,
@@ -136,7 +176,7 @@ export default function RotationSchedule() {
           off_weekdays: saved?.off_weekdays ?? (fixedOff(e.id).length ? fixedOff(e.id) : [1]),
         };
       }));
-      setFloaters(active.map((e) => {
+      setFloaters(active.filter((e) => !(e as any).partner_id).map((e) => {
         const saved = cfg.floaters?.find((f) => f.employee_id === e.id);
         return {
           employee_id: e.id,
@@ -177,17 +217,30 @@ export default function RotationSchedule() {
       setPreviousWeekday(prevMap);
 
       if (existing) {
-        setPlan({ id: (existing as any).id, status: (existing as any).status, published_at: (existing as any).published_at });
-        setWarnings((existing as any).warnings || []);
+        const ex = existing as any;
+        setPlan({
+          id: ex.id, status: ex.status, published_at: ex.published_at,
+          partner_sent_at: ex.partner_sent_at, partner_confirmed_at: ex.partner_confirmed_at,
+          partner_note: ex.partner_note, partner_changes: ex.partner_changes || [],
+        });
+        setWarnings(ex.warnings || []);
         const { data: planOffs } = await supabase.from('day_offs' as any)
-          .select('employee_id, substitute_id, date').eq('rotation_plan_id', (existing as any).id).order('date');
-        setAssignments((planOffs || []).map((o: any) => ({
-          guardianId: o.employee_id, floaterId: o.substitute_id, date: o.date,
-        })));
+          .select('employee_id, substitute_id, partner_id, date').eq('rotation_plan_id', ex.id).order('date');
+        const picks: Record<string, string | null> = {};
+        setAssignments((planOffs || []).map((o: any) => {
+          if (o.partner_id) picks[slotKey(o.employee_id, o.date)] = o.substitute_id ?? null;
+          return {
+            guardianId: o.employee_id,
+            floaterId: o.partner_id ? `${PARTNER_PREFIX}${o.partner_id}` : o.substitute_id,
+            date: o.date,
+          };
+        }));
+        setPartnerPick(picks);
       } else {
         setPlan(null);
         setAssignments([]);
         setWarnings([]);
+        setPartnerPick({});
       }
       setDirty(false);
     } catch (e) {
@@ -209,13 +262,31 @@ export default function RotationSchedule() {
     blockedDates: blockedByEmployee[g.employee_id] ?? [],
   })), [guardians, nameOf, primaryLocationOf, blockedByEmployee]);
 
-  const floaterInputs: FloaterInput[] = useMemo(() => floaters.filter((f) => f.selected).map((f) => ({
-    id: f.employee_id,
-    name: nameOf(f.employee_id),
-    daysPerWeek: f.days_per_week,
-    offWeekdays: f.off_weekdays,
-    blockedDates: blockedByEmployee[f.employee_id] ?? [],
-  })), [floaters, nameOf, blockedByEmployee]);
+  const floaterInputs: FloaterInput[] = useMemo(() => [
+    ...floaters.filter((f) => f.selected).map((f) => ({
+      id: f.employee_id,
+      name: nameOf(f.employee_id),
+      daysPerWeek: f.days_per_week,
+      offWeekdays: f.off_weekdays,
+      blockedDates: blockedByEmployee[f.employee_id] ?? [],
+    })),
+    ...partnerCfgs.filter((p) => p.selected).map((p) => ({
+      id: `${PARTNER_PREFIX}${p.partner_id}`,
+      name: partners.find((x) => x.id === p.partner_id)?.name || 'Empresa parceira',
+      daysPerWeek: p.days_per_week,
+      offWeekdays: p.off_weekdays,
+      perDay: Math.max(1, p.per_day),
+      company: true,
+    })),
+  ], [floaters, partnerCfgs, partners, nameOf, blockedByEmployee]);
+
+  /** Nome mostrado na cobertura: "Empresa X · João" quando a parceira já escolheu. */
+  const coverLabel = (a: Assignment) => {
+    if (!isPartnerSlot(a.floaterId)) return nameOf(a.floaterId);
+    const pick = partnerPick[slotKey(a.guardianId, a.date)];
+    return `${nameOf(a.floaterId)} · ${pick ? nameOf(pick).split(' ')[0] : 'a definir'}`;
+  };
+  const hasPartnerSlots = assignments.some((a) => isPartnerSlot(a.floaterId));
 
   const problems = useMemo(
     () => validateRotation(weeks, assignments, guardianInputs, floaterInputs),
@@ -236,6 +307,7 @@ export default function RotationSchedule() {
     }
     const r = solveRotation(month, guardianInputs, floaterInputs, { previousWeekday });
     setAssignments(r.assignments);
+    setPartnerPick({});
     setWarnings(r.warnings);
     setDirty(true);
     if (!r.warnings.length) toast.success('Escala gerada. Confira e salve.');
@@ -246,6 +318,7 @@ export default function RotationSchedule() {
     setEditing({ guardianId, week });
     setEditDate(current?.date ?? '');
     setEditFloater(current?.floaterId ?? floaterInputs[0]?.id ?? '');
+    setEditPick(current ? (partnerPick[slotKey(guardianId, current.date)] ?? '') : '');
   };
 
   /** Troca as folgas de dois guardiões na mesma semana (o folguista segue o dia). */
@@ -261,6 +334,16 @@ export default function RotationSchedule() {
       { guardianId: editing.guardianId, date: theirs.date, floaterId: theirs.floaterId },
       { guardianId: otherId, date: mine.date, floaterId: mine.floaterId },
     ].sort((a, b) => a.date.localeCompare(b.date)));
+    // O folguista escolhido pela parceira acompanha o dia
+    setPartnerPick((pp) => {
+      const n = { ...pp };
+      const a = pp[slotKey(otherId, theirs.date)] ?? null;
+      const b = pp[slotKey(editing.guardianId, mine.date)] ?? null;
+      delete n[slotKey(otherId, theirs.date)]; delete n[slotKey(editing.guardianId, mine.date)];
+      if (a) n[slotKey(editing.guardianId, theirs.date)] = a;
+      if (b) n[slotKey(otherId, mine.date)] = b;
+      return n;
+    });
     setDirty(true);
     setEditing(null);
   };
@@ -272,11 +355,18 @@ export default function RotationSchedule() {
       ? [...rest, { guardianId: editing.guardianId, floaterId: editFloater, date: editDate }]
       : rest;
     setAssignments(next.sort((a, b) => a.date.localeCompare(b.date)));
+    setPartnerPick((pp) => {
+      const n = { ...pp };
+      editing.week.dates.forEach((d) => delete n[slotKey(editing.guardianId, d)]);
+      if (editDate && isPartnerSlot(editFloater) && editPick) n[slotKey(editing.guardianId, editDate)] = editPick;
+      return n;
+    });
     setDirty(true);
     setEditing(null);
   };
 
-  const save = async (send: boolean) => {
+  /** send: false = rascunho · true = publicar · 'partner' = enviar para a parceira analisar */
+  const save = async (send: boolean | 'partner') => {
     if (!companyId) { toast.error('Empresa não encontrada.'); return; }
     if (problems.length) { toast.error('Corrija os problemas da escala antes de salvar.'); return; }
     setSaving(true);
@@ -285,6 +375,8 @@ export default function RotationSchedule() {
         guardians: guardians.filter((g) => g.selected).map(({ employee_id, off_weekdays }) => ({ employee_id, off_weekdays })),
         floaters: floaters.filter((f) => f.selected)
           .map(({ employee_id, days_per_week, off_weekdays }) => ({ employee_id, days_per_week, off_weekdays })),
+        partners: partnerCfgs.filter((p) => p.selected)
+          .map(({ partner_id, days_per_week, per_day, off_weekdays }) => ({ partner_id, days_per_week, per_day, off_weekdays })),
       };
 
       let planId = plan?.id;
@@ -307,7 +399,8 @@ export default function RotationSchedule() {
         const rows = assignments.map((a) => ({
           company_id: companyId,
           employee_id: a.guardianId,
-          substitute_id: a.floaterId,
+          substitute_id: isPartnerSlot(a.floaterId) ? (partnerPick[slotKey(a.guardianId, a.date)] || null) : a.floaterId,
+          partner_id: isPartnerSlot(a.floaterId) ? partnerIdOf(a.floaterId) : null,
           date: a.date,
           kind: 'extra',
           notes: 'Escala 5x2',
@@ -318,7 +411,18 @@ export default function RotationSchedule() {
         if (error) throw error;
       }
 
-      if (send) {
+      if (send === 'partner') {
+        const { data, error } = await supabase.functions.invoke('rotation-notify', { body: { planId, mode: 'partner_review' } });
+        if (error) {
+          let info: any = {};
+          try { info = await (error as any).context?.json?.(); } catch { /* ignore */ }
+          throw new Error(info?.error || error.message);
+        }
+        const r = data as any;
+        const extra = [r.noPhone?.length ? `sem WhatsApp: ${r.noPhone.join(', ')}` : '', r.failed?.length ? `falhou: ${r.failed.join(', ')}` : '']
+          .filter(Boolean).join(' · ');
+        toast.success(`Escala enviada para a parceira analisar.${extra ? ` ${extra}.` : ''} Os funcionários ainda não foram avisados.`, { duration: 8000 });
+      } else if (send) {
         const wasPublished = plan?.status === 'published';
         const { data, error } = await supabase.functions.invoke('rotation-notify', {
           body: { planId, mode: wasPublished ? 'changed' : 'all' },
@@ -389,7 +493,40 @@ export default function RotationSchedule() {
           <div className="space-y-3">{[1, 2].map((i) => <Skeleton key={i} className="h-40 w-full rounded-lg" />)}</div>
         ) : (
           <>
-            {plan && (
+            {plan && plan.status === 'partner_review' && (
+              <Card className="border-sky-300 bg-sky-50 dark:bg-sky-950/40">
+                <CardContent className="p-4 text-sm flex items-start gap-2">
+                  <Loader2 className="h-4 w-4 mt-0.5 text-sky-600" />
+                  <div>
+                    <p className="font-medium">Aguardando a empresa parceira confirmar.</p>
+                    <p className="text-xs text-muted-foreground">
+                      Enviada em {plan.partner_sent_at ? new Date(plan.partner_sent_at).toLocaleString('pt-BR') : '—'}.
+                      Ela escolhe o folguista de cada dia e confirma; aí chega para você aprovar. Os funcionários ainda não sabem.
+                      Se já combinou com ela, pode aprovar direto em "Aprovar e publicar".
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+            {plan && plan.status === 'partner_confirmed' && (
+              <Card className="border-success/40 bg-success/5">
+                <CardContent className="p-4 text-sm space-y-1">
+                  <p className="font-medium flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-success" />
+                    A parceira confirmou{plan.partner_confirmed_at ? ` em ${new Date(plan.partner_confirmed_at).toLocaleString('pt-BR')}` : ''}. Falta você aprovar.</p>
+                  {(plan.partner_changes || []).length > 0 ? (
+                    <ul className="text-xs space-y-0.5 pl-6">
+                      {(plan.partner_changes || []).map((c, i) => (
+                        <li key={i} className="bg-amber-100 dark:bg-amber-900/40 rounded px-1.5 py-0.5 w-fit">
+                          {WEEKDAY_SHORT[weekdayOf(c.date)]} {dm(c.date)} · {c.location}: {c.from} → <strong>{c.to}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p className="text-xs text-muted-foreground pl-6">Ela não mudou nada.</p>}
+                  {plan.partner_note && <p className="text-xs pl-6">Observação da parceira: <em>{plan.partner_note}</em></p>}
+                </CardContent>
+              </Card>
+            )}
+            {plan && (plan.status === 'draft' || plan.status === 'published') && (
               <Card className={isPublished ? 'border-success/40 bg-success/5' : 'border-warning/40 bg-warning/5'}>
                 <CardContent className="p-4 text-sm flex items-center gap-2">
                   {isPublished ? <CheckCircle2 className="h-4 w-4 text-success" /> : <AlertTriangle className="h-4 w-4 text-warning" />}
@@ -488,6 +625,43 @@ export default function RotationSchedule() {
                       )}
                     </div>
                   ))}
+                  {partnerCfgs.map((p, i) => {
+                    const info = partners.find((x) => x.id === p.partner_id);
+                    return (
+                      <div key={p.partner_id} className="rounded-lg border border-sky-300/70 bg-sky-50/60 dark:bg-sky-950/30 p-3 space-y-2">
+                        <div className="flex items-center gap-2">
+                          <Checkbox
+                            checked={p.selected}
+                            onCheckedChange={(v) => { setPartnerCfgs(partnerCfgs.map((x, j) => (j === i ? { ...x, selected: !!v } : x))); setDirty(true); }}
+                          />
+                          <p className="text-sm font-medium truncate flex-1">{info?.name}</p>
+                          <Badge variant="info" className="shrink-0">Empresa parceira · {info?.staff.length ?? 0}</Badge>
+                        </div>
+                        {p.selected && (
+                          <div className="pl-6 space-y-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <Label className="text-xs text-muted-foreground">Dias por semana:</Label>
+                              <Input type="number" min={1} max={7} value={p.days_per_week} className="w-20 h-8"
+                                onChange={(e) => { const v = Math.min(7, Math.max(1, parseInt(e.target.value || '1', 10)));
+                                  setPartnerCfgs(partnerCfgs.map((x, j) => (j === i ? { ...x, days_per_week: v } : x))); setDirty(true); }} />
+                              <Label className="text-xs text-muted-foreground">Condomínios por dia:</Label>
+                              <Input type="number" min={1} max={20} value={p.per_day} className="w-20 h-8"
+                                onChange={(e) => { const v = Math.min(20, Math.max(1, parseInt(e.target.value || '1', 10)));
+                                  setPartnerCfgs(partnerCfgs.map((x, j) => (j === i ? { ...x, per_day: v } : x))); setDirty(true); }} />
+                            </div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs text-muted-foreground">Não trabalha:</span>
+                              <WeekdayChips value={p.off_weekdays}
+                                onChange={(v) => { setPartnerCfgs(partnerCfgs.map((x, j) => (j === i ? { ...x, off_weekdays: v } : x))); setDirty(true); }} />
+                            </div>
+                            <p className="text-[11px] text-muted-foreground">
+                              A escala reserva os dias para a empresa; ela escolhe qual folguista vai em cada um.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                   <p className={`text-xs pt-1 ${capacity < guardianInputs.length ? 'text-destructive' : 'text-muted-foreground'}`}>
                     Cobertura por semana: {capacity} dia(s) para {guardianInputs.length} folga(s) extra(s).
                   </p>
@@ -562,7 +736,7 @@ export default function RotationSchedule() {
                                     {a ? (
                                       <>
                                         <span className="font-medium">{WEEKDAY_SHORT[weekdayOf(a.date)]} {dm(a.date)}</span>
-                                        <span className="block text-xs text-muted-foreground truncate">{nameOf(a.floaterId)}</span>
+                                        <span className={`block text-xs truncate ${isPartnerSlot(a.floaterId) ? 'text-sky-700 dark:text-sky-300' : 'text-muted-foreground'}`}>{coverLabel(a)}</span>
                                       </>
                                     ) : 'sem folga'}
                                   </button>
@@ -589,7 +763,9 @@ export default function RotationSchedule() {
                             {mine.map((a) => (
                               <li key={a.date} className="flex gap-2">
                                 <span className="font-mono tabular-nums w-16 shrink-0">{WEEKDAY_SHORT[weekdayOf(a.date)]} {dm(a.date)}</span>
-                                <span className="truncate">{locationName(primaryLocationOf(a.guardianId))} — folga de {nameOf(a.guardianId)}</span>
+                                <span className="truncate">{locationName(primaryLocationOf(a.guardianId))} — folga de {nameOf(a.guardianId)}
+                                  {isPartnerSlot(a.floaterId) && <> · <strong>{(() => { const pk = partnerPick[slotKey(a.guardianId, a.date)]; return pk ? nameOf(pk) : 'a definir'; })()}</strong></>}
+                                </span>
                               </li>
                             ))}
                           </ul>
@@ -604,9 +780,15 @@ export default function RotationSchedule() {
                     {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
                     Salvar rascunho
                   </Button>
+                  {hasPartnerSlots && !isPublished && (
+                    <Button variant="outline" className="border-sky-400 text-sky-700 dark:text-sky-300" onClick={() => save('partner')} disabled={saving || problems.length > 0}>
+                      <Send className="h-4 w-4 mr-2" />
+                      {plan?.status === 'partner_review' || plan?.status === 'partner_confirmed' ? 'Devolver para a parceira analisar' : 'Enviar para a parceira analisar'}
+                    </Button>
+                  )}
                   <Button onClick={() => save(true)} disabled={saving || problems.length > 0}>
                     {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Send className="h-4 w-4 mr-2" />}
-                    {isPublished ? 'Salvar e avisar quem mudou' : 'Publicar e enviar no WhatsApp'}
+                    {isPublished ? 'Salvar e avisar quem mudou' : hasPartnerSlots ? 'Aprovar e publicar' : 'Publicar e enviar no WhatsApp'}
                   </Button>
                 </div>
                 {dirty && <p className="text-xs text-muted-foreground text-right">Há mudanças não salvas.</p>}
@@ -642,6 +824,20 @@ export default function RotationSchedule() {
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {floaterInputs.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {editDate && isPartnerSlot(editFloater) && (
+              <div className="space-y-2">
+                <Label>Folguista da empresa (opcional)</Label>
+                <Select value={editPick || 'none'} onValueChange={(v) => setEditPick(v === 'none' ? '' : v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">A empresa escolhe</SelectItem>
+                    {(partners.find((p) => p.id === partnerIdOf(editFloater))?.staff || []).map((s) => (
+                      <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

@@ -77,3 +77,6 @@ verify_jwt = false
 
 [functions.send-timesheets]
 verify_jwt = true
+
+[functions.partner-portal]
+verify_jwt = false

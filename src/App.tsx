@@ -43,6 +43,8 @@ import Handovers from "./pages/Handovers";
 import MyHandovers from "./pages/MyHandovers";
 import RotationSchedule from "./pages/RotationSchedule";
 import Overtime from "./pages/Overtime";
+import Partners from "./pages/Partners";
+import PartnerPortal from "./pages/PartnerPortal";
 import BlockedAccess from "./pages/BlockedAccess";
 import NotFound from "./pages/NotFound";
 import { Loader2 } from "lucide-react";
@@ -113,6 +115,18 @@ function AppRoutes() {
 
       {/* Portal do Síndico — link + PIN, sem login */}
       <Route path="/portal/:token" element={<PublicPortal />} />
+
+      {/* Portal da empresa parceira — link + PIN, sem login */}
+      <Route path="/parceiro/:token" element={<PartnerPortal />} />
+
+      <Route
+        path="/parceiras"
+        element={
+          <ProtectedRoute allowedRoles={['admin', 'manager']}>
+            <Partners />
+          </ProtectedRoute>
+        }
+      />
 
       <Route
         path="/portal-sindico"

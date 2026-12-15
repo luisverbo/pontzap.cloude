@@ -44,6 +44,14 @@ export interface FloaterInput {
   offWeekdays: number[];
   /** Datas em que ele não pode cobrir (férias, folga já marcada…). */
   blockedDates?: string[];
+  /**
+   * Quantos condomínios ele cobre no mesmo dia (padrão 1). Empresa parceira
+   * entra como um "folguista" só, com tantas coberturas por dia quantos
+   * folguistas ela tiver.
+   */
+  perDay?: number;
+  /** Empresa parceira: não tem a regra de "1 sáb/dom livre por mês". */
+  company?: boolean;
 }
 
 export interface Assignment {
@@ -149,7 +157,7 @@ function solveWeek(
   // semana ele fica sem cobrir um dos dois dias do fim de semana.
   const reservedWeekendDay = new Map<string, string>();
   for (const f of floaters) {
-    if (state.floaterWeekendOff.has(f.id)) continue;
+    if (f.company || state.floaterWeekendOff.has(f.id)) continue;
     if (weeksLeft <= Math.max(1, floaters.indexOf(f) + 1)) {
       reservedWeekendDay.set(f.id, rng() < 0.5 ? week.dates[5] : week.dates[6]); // sáb ou dom
     }
@@ -192,7 +200,7 @@ function solveWeek(
   );
 
   const floaterWeekCount = new Map<string, number>();
-  const busy = new Set<string>(); // `${floaterId}|${date}`
+  const busy = new Map<string, number>(); // `${floaterId}|${date}` → coberturas no dia
   const result: Assignment[] = [];
   let capacityLeft = floaters.reduce((sum, f) => sum + Math.max(0, f.daysPerWeek), 0);
   let steps = 0;
@@ -204,11 +212,12 @@ function solveWeek(
     const g = order[i];
     for (const c of options.get(g.id)!) {
       const key = `${c.floaterId}|${c.date}`;
-      if (busy.has(key)) continue;
       const f = floaters.find((x) => x.id === c.floaterId)!;
+      const dayCount = busy.get(key) ?? 0;
+      if (dayCount >= Math.max(1, f.perDay ?? 1)) continue;
       const count = floaterWeekCount.get(f.id) ?? 0;
       if (count >= f.daysPerWeek) continue;
-      busy.add(key);
+      busy.set(key, dayCount + 1);
       floaterWeekCount.set(f.id, count + 1);
       capacityLeft--;
       result.push({ guardianId: g.id, floaterId: f.id, date: c.date });
@@ -216,7 +225,7 @@ function solveWeek(
       result.pop();
       capacityLeft++;
       floaterWeekCount.set(f.id, count);
-      busy.delete(key);
+      if (dayCount) busy.set(key, dayCount); else busy.delete(key);
     }
     return false;
   };
@@ -293,7 +302,7 @@ function solveOnce(
   }
 
   const missingWeekendGuardians = guardians.filter((g) => !state.hasWeekend.has(g.id));
-  const missingWeekendFloaters = floaters.filter((f) => !state.floaterWeekendOff.has(f.id));
+  const missingWeekendFloaters = floaters.filter((f) => !f.company && !state.floaterWeekendOff.has(f.id));
 
   // Quanto MENOR, melhor.
   const loads = floaters.map((f) => (state.floaterLoad.get(f.id) ?? 0) / Math.max(1, f.daysPerWeek));
@@ -385,7 +394,7 @@ export function validateRotation(
   const f = new Map(floaters.map((x) => [x.id, x]));
   const fmt = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)} (${WEEKDAY_SHORT[weekdayOf(iso)]})`;
 
-  const busy = new Map<string, string>();
+  const busy = new Map<string, number>();
   for (const a of assignments) {
     const gu = g.get(a.guardianId);
     const fl = f.get(a.floaterId);
@@ -396,8 +405,14 @@ export function validateRotation(
     if (fl.offWeekdays.includes(wd)) problems.push(`${fl.name} folga em ${fmt(a.date)} e não pode cobrir.`);
     if (fl.blockedDates?.includes(a.date)) problems.push(`${fl.name} não está disponível em ${fmt(a.date)}.`);
     const key = `${a.floaterId}|${a.date}`;
-    if (busy.has(key)) problems.push(`${fl.name} está em dois condomínios em ${fmt(a.date)}.`);
-    busy.set(key, a.guardianId);
+    const n = (busy.get(key) ?? 0) + 1;
+    const perDay = Math.max(1, fl.perDay ?? 1);
+    if (n > perDay) {
+      problems.push(perDay === 1
+        ? `${fl.name} está em dois condomínios em ${fmt(a.date)}.`
+        : `${fl.name} tem ${n} coberturas em ${fmt(a.date)}, mas só ${perDay} folguista(s).`);
+    }
+    busy.set(key, n);
   }
 
   for (const w of weeks) {
