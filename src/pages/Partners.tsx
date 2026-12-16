@@ -30,11 +30,16 @@ interface Partner extends PartnerRates {
   portal_token: string;
   pin_hash: string | null;
   last_access_at: string | null;
+  owner_employee_id: string | null;
+  owner_can_add_staff: boolean;
+  owner_sees_overtime: boolean;
+  owner_sees_values: boolean;
 }
 
 const EMPTY = {
   name: '', cnpj: '', contact_name: '', whatsapp: '', is_active: true,
   pay_mode: 'diaria' as 'diaria' | 'mensal', daily_rate: '', monthly_rate: '', overtime_hour_rate: '', holiday_rate: '',
+  owner_employee_id: '', owner_can_add_staff: false, owner_sees_overtime: false, owner_sees_values: false,
 };
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
   'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
@@ -104,6 +109,8 @@ export default function Partners() {
       is_active: p.is_active, pay_mode: p.pay_mode,
       daily_rate: show(p.daily_rate), monthly_rate: show(p.monthly_rate),
       overtime_hour_rate: show(p.overtime_hour_rate), holiday_rate: show(p.holiday_rate),
+      owner_employee_id: p.owner_employee_id || '', owner_can_add_staff: !!p.owner_can_add_staff,
+      owner_sees_overtime: !!p.owner_sees_overtime, owner_sees_values: !!p.owner_sees_values,
     });
   };
 
@@ -116,7 +123,12 @@ export default function Partners() {
         whatsapp: form.whatsapp.replace(/\D/g, '') || null, is_active: form.is_active, pay_mode: form.pay_mode,
         daily_rate: num(form.daily_rate), monthly_rate: num(form.monthly_rate),
         overtime_hour_rate: num(form.overtime_hour_rate), holiday_rate: num(form.holiday_rate),
+        owner_employee_id: form.owner_employee_id || null, owner_can_add_staff: form.owner_can_add_staff,
+        owner_sees_overtime: form.owner_sees_overtime, owner_sees_values: form.owner_sees_values,
       };
+      const taken = partners.find((x) => form.owner_employee_id && x.owner_employee_id === form.owner_employee_id
+        && (editing === 'new' || x.id !== (editing as Partner)?.id));
+      if (taken) { toast.error(`Essa pessoa já é responsável pela ${taken.name}.`); setBusy(null); return; }
       if (editing === 'new') {
         const { error } = await supabase.from('partner_companies' as any).insert({ ...payload, company_id: companyId });
         if (error) throw error;
@@ -313,7 +325,9 @@ export default function Partners() {
                       <Badge variant="outline">Hora extra {p.overtime_hour_rate != null ? brl(Number(p.overtime_hour_rate)) : '—'}</Badge>
                       <Badge variant="outline">Feriado {p.holiday_rate != null ? brl(Number(p.holiday_rate)) : '—'}</Badge>
                       <Badge variant={staff.length ? 'info' : 'warning'}>{staff.length} folguista(s)</Badge>
-                      <Badge variant={p.pin_hash ? 'success' : 'warning'}>{p.pin_hash ? 'PIN definido' : 'sem PIN'}</Badge>
+                      {p.owner_employee_id
+                        ? <Badge variant="success">Dono no app: {(employees || []).find((e: any) => e.id === p.owner_employee_id)?.profile?.name?.split(' ')[0] || '—'}</Badge>
+                        : <Badge variant={p.pin_hash ? 'success' : 'warning'}>{p.pin_hash ? 'PIN definido' : 'sem dono no app e sem PIN'}</Badge>}
                       {p.last_access_at && <Badge variant="secondary">último acesso {new Date(p.last_access_at).toLocaleDateString('pt-BR')}</Badge>}
                     </div>
                     {staff.length > 0 && (
@@ -393,6 +407,33 @@ export default function Partners() {
                 Pode preencher diária e mensal: o relatório usa a forma escolhida acima. Dia trabalhado em feriado é pago pelo valor de feriado
                 {form.pay_mode === 'diaria' ? ' (no lugar da diária)' : ' (a mais, além do mensal)'}.
               </p>
+            </div>
+            <div className="rounded-md border p-3 space-y-3">
+              <p className="text-sm font-medium">Painel do dono no aplicativo</p>
+              <div className="space-y-1.5"><Label>Quem é o dono (entra com o login dele no app)</Label>
+                <Select value={form.owner_employee_id || 'none'} onValueChange={(v) => setForm({ ...form, owner_employee_id: v === 'none' ? '' : v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Ninguém (só link + PIN)</SelectItem>
+                    {(employees || []).filter((e: any) => e.is_active).map((e: any) => (
+                      <SelectItem key={e.id} value={e.id}>{e.profile?.name || 'Funcionário'}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Ele ganha a aba <strong>Minha Empresa</strong> no app: escala para aprovar, equipe e os pontos dos funcionários dele
+                (dia, condomínio, hora que chegou e que saiu). O resto você escolhe:
+              </p>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox checked={form.owner_sees_overtime} onCheckedChange={(v) => setForm({ ...form, owner_sees_overtime: !!v })} /> Ver as horas extras
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox checked={form.owner_sees_values} onCheckedChange={(v) => setForm({ ...form, owner_sees_values: !!v })} /> Ver os valores (diária, hora extra, feriado e total do mês)
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox checked={form.owner_can_add_staff} onCheckedChange={(v) => setForm({ ...form, owner_can_add_staff: !!v })} /> Pode cadastrar funcionários dele pelo app
+              </label>
             </div>
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={form.is_active} onCheckedChange={(v) => setForm({ ...form, is_active: !!v })} /> Empresa ativa

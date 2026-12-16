@@ -38,40 +38,72 @@ serve(async (req: Request): Promise<Response> => {
     const token = String(body?.token ?? "");
     const pin = String(body?.pin ?? "");
     const action = String(body?.action ?? "load");
-    if (token.length < 32) return json({ error: "Link inválido." }, 400);
-
     const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
-    const { data: partner } = await db.from("partner_companies").select("*").eq("portal_token", token).maybeSingle();
-    if (!partner || !partner.is_active) return json({ error: "Este acesso não está disponível." }, 404);
+    // Dois jeitos de entrar:
+    //  - link + PIN (sem usuário);
+    //  - dono logado no app (funcionário marcado como dono da parceira).
+    // deno-lint-ignore no-explicit-any
+    let partner: any = null;
+    let ownerMode = false;
+    if (!token) {
+      const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+      const { data: u } = jwt ? await db.auth.getUser(jwt) : { data: null as any };
+      if (!u?.user) return json({ error: "Faça login para abrir o painel." }, 401);
+      const { data: me } = await db.from("employees").select("id, is_active").eq("user_id", u.user.id).maybeSingle();
+      if (!me || me.is_active === false) return json({ error: "Acesso não disponível." }, 403);
+      const { data: owned } = await db.from("partner_companies").select("*").eq("owner_employee_id", me.id).maybeSingle();
+      if (!owned || !owned.is_active) return json({ error: "Você não é responsável por nenhuma empresa parceira." }, 404);
+      partner = owned;
+      ownerMode = true;
+      if (action === "load") {
+        await db.from("partner_companies").update({ last_access_at: new Date().toISOString() }).eq("id", partner.id);
+      }
+    } else {
+      if (token.length < 32) return json({ error: "Link inválido." }, 400);
+      const { data: byToken } = await db.from("partner_companies").select("*").eq("portal_token", token).maybeSingle();
+      partner = byToken;
+      if (!partner || !partner.is_active) return json({ error: "Este acesso não está disponível." }, 404);
 
-    // --- PIN ---
-    if (partner.locked_until && new Date(partner.locked_until) > new Date()) {
-      const mins = Math.ceil((new Date(partner.locked_until).getTime() - Date.now()) / 60000);
-      return json({ error: `Muitas tentativas. Tente de novo em ${mins} min.`, locked: true }, 429);
+      // --- PIN ---
+      if (partner.locked_until && new Date(partner.locked_until) > new Date()) {
+        const mins = Math.ceil((new Date(partner.locked_until).getTime() - Date.now()) / 60000);
+        return json({ error: `Muitas tentativas. Tente de novo em ${mins} min.`, locked: true }, 429);
+      }
+      if (!partner.pin_hash) {
+        return json({
+          error: partner.owner_employee_id
+            ? "Abra o aplicativo PONTZAP com o seu login e toque em Minha Empresa."
+            : "A empresa ainda não definiu o PIN deste acesso.",
+        }, 403);
+      }
+      if (!pin) return json({ needs_pin: true }, 401);
+      if ((await sha256Hex(`${token}:${pin}`)) !== partner.pin_hash) {
+        const attempts = (partner.failed_attempts ?? 0) + 1;
+        const lock = attempts >= MAX_ATTEMPTS;
+        await db.from("partner_companies").update({
+          failed_attempts: lock ? 0 : attempts,
+          locked_until: lock ? new Date(Date.now() + LOCK_MINUTES * 60000).toISOString() : null,
+        }).eq("id", partner.id);
+        return json({
+          error: lock ? `PIN incorreto. Bloqueado por ${LOCK_MINUTES} minutos.`
+            : `PIN incorreto (${MAX_ATTEMPTS - attempts} tentativa(s) restante(s)).`,
+          needs_pin: true,
+        }, 401);
+      }
+      if (partner.failed_attempts || partner.locked_until || action === "load") {
+        await db.from("partner_companies").update({
+          failed_attempts: 0, locked_until: null, last_access_at: new Date().toISOString(),
+        }).eq("id", partner.id);
+      }
     }
-    if (!partner.pin_hash) return json({ error: "A empresa ainda não definiu o PIN deste acesso." }, 403);
-    if (!pin) return json({ needs_pin: true }, 401);
-    if ((await sha256Hex(`${token}:${pin}`)) !== partner.pin_hash) {
-      const attempts = (partner.failed_attempts ?? 0) + 1;
-      const lock = attempts >= MAX_ATTEMPTS;
-      await db.from("partner_companies").update({
-        failed_attempts: lock ? 0 : attempts,
-        locked_until: lock ? new Date(Date.now() + LOCK_MINUTES * 60000).toISOString() : null,
-      }).eq("id", partner.id);
-      return json({
-        error: lock ? `PIN incorreto. Bloqueado por ${LOCK_MINUTES} minutos.`
-          : `PIN incorreto (${MAX_ATTEMPTS - attempts} tentativa(s) restante(s)).`,
-        needs_pin: true,
-      }, 401);
-    }
-    if (partner.failed_attempts || partner.locked_until || action === "load") {
-      await db.from("partner_companies").update({
-        failed_attempts: 0, locked_until: null, last_access_at: new Date().toISOString(),
-      }).eq("id", partner.id);
-    }
+    const perms = {
+      can_add_staff: ownerMode && !!partner.owner_can_add_staff,
+      sees_overtime: !!partner.owner_sees_overtime,
+      sees_values: !!partner.owner_sees_values,
+    };
 
     // Folguistas da parceira
     const { data: staffRows } = await db.from("employees")
@@ -86,6 +118,115 @@ serve(async (req: Request): Promise<Response> => {
       .map((e: any) => ({ id: e.id, name: nameByUser.get(e.user_id) || "Folguista" }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const staffName = (id: string | null) => staff.find((s) => s.id === id)?.name ?? null;
+
+    // ------------------------------------------------------------ add_staff
+    if (action === "add_staff") {
+      if (!perms.can_add_staff) return json({ error: "A empresa não liberou o cadastro de funcionários por aqui." }, 403);
+      const name = String(body?.name ?? "").trim();
+      const email = String(body?.email ?? "").trim().toLowerCase();
+      const phone = String(body?.phone ?? "").replace(/\D/g, "");
+      const password = String(body?.password ?? "");
+      if (name.length < 3 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json({ error: "Informe nome e e-mail válidos." }, 400);
+      if (password.length < 6) return json({ error: "A senha precisa ter pelo menos 6 caracteres." }, 400);
+      if ((staffRows || []).length >= 30) return json({ error: "Limite de funcionários atingido. Fale com a empresa." }, 400);
+      const { data: created, error: createErr } = await db.auth.admin.createUser({
+        email, password, email_confirm: true, user_metadata: { name, phone },
+      });
+      if (createErr || !created?.user) {
+        const dup = /already|registered|exists/i.test(createErr?.message || "");
+        return json({ error: dup ? "Este e-mail já tem cadastro. Peça para a empresa vincular." : "Não foi possível criar o acesso." }, 400);
+      }
+      const { error: empErr } = await db.from("employees").insert({
+        user_id: created.user.id, type: "substitute", is_active: true, invitation_accepted: true,
+        company_id: partner.company_id, partner_id: partner.id,
+      });
+      if (empErr) {
+        await db.auth.admin.deleteUser(created.user.id);
+        return json({ error: "Não foi possível cadastrar o funcionário." }, 500);
+      }
+      await db.from("profiles").update({ name, phone: phone || null }).eq("id", created.user.id);
+      return json({ success: true });
+    }
+
+    // ------------------------------------------------------------ punches
+    if (action === "punches") {
+      const month = /^\d{4}-\d{2}$/.test(String(body?.month ?? "")) ? String(body.month) : new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 7);
+      const [y, m] = month.split("-").map(Number);
+      const startIso = new Date(Date.UTC(y, m - 1, 1, 3)).toISOString();
+      const endIso = new Date(Date.UTC(y, m, 1, 3)).toISOString();
+      const lastDay = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+      const allIds = (staffRows || []).map((e: any) => e.id);
+      const { data: recs } = allIds.length
+        ? await db.from("clock_records").select("employee_id, type, timestamp, location_id")
+          .in("employee_id", allIds).gte("timestamp", startIso).lt("timestamp", endIso).order("timestamp")
+        : { data: [] as any[] };
+      const locIds = [...new Set((recs || []).map((r: any) => r.location_id).filter(Boolean))];
+      const [{ data: locs }, { data: hols }, { data: cfg }] = await Promise.all([
+        locIds.length ? db.from("locations").select("id, name, cover_end_time").in("id", locIds) : Promise.resolve({ data: [] as any[] }),
+        db.from("holidays").select("date, name").eq("company_id", partner.company_id).gte("date", `${month}-01`).lte("date", lastDay),
+        db.from("overtime_config").select("tolerance_minutes").eq("company_id", partner.company_id).maybeSingle(),
+      ]);
+      const locById = new Map((locs || []).map((l: any) => [l.id, l]));
+      const holiday = new Map((hols || []).map((h: any) => [h.date, h.name]));
+      const tol = Number((cfg as any)?.tolerance_minutes ?? 15);
+      const spDay = (iso: string) => new Date(new Date(iso).getTime() - 3 * 3600000).toISOString().slice(0, 10);
+      const spMin = (iso: string) => { const d = new Date(new Date(iso).getTime() - 3 * 3600000); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+      const hhmm = (iso?: string) => { if (!iso) return null; const v = spMin(iso); return `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}`; };
+      const nameAll = (id: string) => {
+        const e = (staffRows || []).find((x: any) => x.id === id);
+        return (e && nameByUser.get(e.user_id)) || "Folguista";
+      };
+      const groups = new Map<string, any[]>();
+      for (const r of recs || []) {
+        const k = `${r.employee_id}|${spDay(r.timestamp)}`;
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k)!.push(r);
+      }
+      const days: any[] = [];
+      for (const [k, list] of groups) {
+        const [employeeId, date] = k.split("|");
+        const entry = list.find((r: any) => r.type === "entry");
+        const exit = [...list].reverse().find((r: any) => r.type === "exit");
+        const loc: any = locById.get(entry?.location_id || exit?.location_id || list[0].location_id) || {};
+        let extra = 0;
+        if (exit && loc.cover_end_time) {
+          const [eh, em] = String(loc.cover_end_time).split(":").map(Number);
+          let out = spMin(exit.timestamp);
+          if (entry && out < spMin(entry.timestamp)) out += 1440;
+          const raw = Math.max(0, out - (eh * 60 + em));
+          extra = Math.floor(raw / 60) + (raw % 60 > 0 && raw % 60 >= 60 - tol ? 1 : 0);
+        }
+        days.push({
+          date, employee: nameAll(employeeId), location: loc.name ?? "—",
+          entry: hhmm(entry?.timestamp), exit: hhmm(exit?.timestamp),
+          holiday: holiday.get(date) ?? null, complete: !!entry && !!exit,
+          ...(perms.sees_overtime ? { extra_hours: extra } : {}), _extra: extra,
+        });
+      }
+      days.sort((a, b) => a.date.localeCompare(b.date) || a.employee.localeCompare(b.employee));
+      const complete = days.filter((d) => d.complete);
+      const holidayDays = complete.filter((d) => d.holiday).length;
+      const extraHours = complete.reduce((t, d) => t + d._extra, 0);
+      const out: Record<string, unknown> = {
+        month, perms,
+        days: days.map(({ _extra, ...d }) => d),
+        totals: { days: complete.length, holiday_days: holidayDays, ...(perms.sees_overtime ? { extra_hours: extraHours } : {}) },
+      };
+      if (perms.sees_values) {
+        const n = (v: unknown) => Number(v || 0);
+        const normal = complete.length - holidayDays;
+        const base = partner.pay_mode === "mensal" ? n(partner.monthly_rate) : normal * n(partner.daily_rate);
+        const holidayValue = holidayDays * n(partner.holiday_rate);
+        const overtimeValue = extraHours * n(partner.overtime_hour_rate);
+        out.values = {
+          pay_mode: partner.pay_mode, daily_rate: n(partner.daily_rate), monthly_rate: n(partner.monthly_rate),
+          overtime_hour_rate: n(partner.overtime_hour_rate), holiday_rate: n(partner.holiday_rate),
+          normal_days: normal, base, holiday_value: holidayValue, overtime_value: overtimeValue,
+          total: base + holidayValue + overtimeValue,
+        };
+      }
+      return json(out);
+    }
 
     // ------------------------------------------------------------ assign
     if (action === "assign") {
@@ -202,6 +343,8 @@ serve(async (req: Request): Promise<Response> => {
       partner_name: partner.name,
       company_name: comp?.name ?? null,
       company_phone: comp?.phone ?? null,
+      owner_mode: ownerMode,
+      perms,
       staff,
       plans: out,
     });

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { supabase } from '@/integrations/supabase/client';
 import { Link, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
@@ -133,6 +134,13 @@ export function Sidebar() {
   const [isOpen, setIsOpen] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
 
+  // Funcionário que é dono de uma empresa parceira ganha o painel dela.
+  const [partnerName, setPartnerName] = useState<string | null>(null);
+  useEffect(() => {
+    if (profile?.role !== 'employee') { setPartnerName(null); return; }
+    (supabase.rpc as any)('my_partner_company').then(({ data }: any) => setPartnerName(data?.[0]?.name ?? null));
+  }, [profile?.role, profile?.id]);
+
   const canShow = (roles: ('admin' | 'manager' | 'employee')[]) => {
     if (!profile) return false;
     return roles.includes(profile.role);
@@ -183,7 +191,12 @@ export function Sidebar() {
           <nav className="flex-1 px-2 py-3 overflow-y-auto space-y-4">
             {navGroups.map((group, groupIndex) => {
               if (!canShow(group.roles)) return null;
-              const visibleItems = group.items.filter(canShowItem);
+              const visibleItems = [
+                ...group.items.filter(canShowItem),
+                ...(groupIndex === 0 && partnerName
+                  ? [{ label: 'Minha Empresa', href: '/minha-parceira', icon: <Handshake className="h-4 w-4" />, roles: ['employee'] } as NavItem]
+                  : []),
+              ];
               if (visibleItems.length === 0) return null;
 
               return (

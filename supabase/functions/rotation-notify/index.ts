@@ -135,7 +135,7 @@ serve(async (req: Request): Promise<Response> => {
 
     const partnerIds = [...new Set((offs || []).map((o: any) => o.partner_id).filter(Boolean))] as string[];
     const { data: partnerRows } = partnerIds.length
-      ? await db.from("partner_companies").select("id, name, whatsapp, portal_token").in("id", partnerIds)
+      ? await db.from("partner_companies").select("id, name, whatsapp, portal_token, owner_employee_id").in("id", partnerIds)
       : { data: [] as any[] };
     const partnerName = new Map((partnerRows || []).map((p: any) => [p.id, p.name]));
 
@@ -172,7 +172,9 @@ serve(async (req: Request): Promise<Response> => {
           title, `${companyName} · ${monthLabel}`, ``,
           ...(lines.length ? lines : ["Nenhuma cobertura neste mês."]), ``,
           `Situação: ${situation}.`,
-          `Abra o portal: ${Deno.env.get("PUBLIC_APP_URL") || "https://pontzap-cloude.vercel.app"}/parceiro/${p.portal_token}`,
+          p.owner_employee_id
+            ? `Abra o app PONTZAP e toque em *Minha Empresa* para ver e confirmar.`
+            : `Abra o portal: ${Deno.env.get("PUBLIC_APP_URL") || "https://pontzap-cloude.vercel.app"}/parceiro/${p.portal_token}`,
         ].join("\n");
         const ok = await sendNotification(db, waConfig, p.whatsapp, text, {
           template: "parceira_escala",

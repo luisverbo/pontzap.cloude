@@ -18,7 +18,21 @@ import { Loader2, Lock, CheckCircle2, CalendarRange, Clock } from 'lucide-react'
 
 interface Slot { id: string; date: string; location: string; start: string | null; end: string | null; employee_id: string | null; employee_name: string | null }
 interface Plan { id: string; month: string; month_label: string; status: string; editable: boolean; partner_note: string | null; slots: Slot[] }
-interface Data { partner_name: string; company_name: string | null; company_phone: string | null; staff: { id: string; name: string }[]; plans: Plan[] }
+interface Perms { can_add_staff: boolean; sees_overtime: boolean; sees_values: boolean }
+interface Data { partner_name: string; company_name: string | null; company_phone: string | null; owner_mode?: boolean; perms?: Perms; staff: { id: string; name: string }[]; plans: Plan[] }
+interface PunchDay { date: string; employee: string; location: string; entry: string | null; exit: string | null; holiday: string | null; complete: boolean; extra_hours?: number }
+interface Punches {
+  month: string; days: PunchDay[];
+  totals: { days: number; holiday_days: number; extra_hours?: number };
+  values?: { pay_mode: string; daily_rate: number; monthly_rate: number; overtime_hour_rate: number; holiday_rate: number; normal_days: number; base: number; holiday_value: number; overtime_value: number; total: number };
+}
+const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+const thisMonth = () => new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 7);
+const lastMonths = () => {
+  const [y, m] = thisMonth().split('-').map(Number);
+  return Array.from({ length: 4 }, (_, i) => new Date(Date.UTC(y, m - 1 - i, 1)).toISOString().slice(0, 7));
+};
 
 const WD = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 const dayLabel = (d: string) => `${WD[new Date(`${d}T12:00:00Z`).getUTCDay()]} ${d.slice(8, 10)}/${d.slice(5, 7)}`;
@@ -29,8 +43,14 @@ const STATUS: Record<string, { label: string; cls: string }> = {
 };
 const PIN_KEY = (t: string) => `pontzap-partner-pin-${t.slice(0, 12)}`;
 
-export default function PartnerPortal() {
-  const { token = '' } = useParams();
+/** authMode: dono logado no app (sem link/PIN) — usado em /minha-parceira. */
+export default function PartnerPortal({ authMode = false, embedded }: { authMode?: boolean; embedded?: (node: React.ReactNode) => React.ReactNode }) {
+  const params = useParams();
+  const token = authMode ? '' : (params.token || '');
+  const [tab, setTab] = useState<'escala' | 'pontos' | 'equipe'>('escala');
+  const [punchMonth, setPunchMonth] = useState(thisMonth());
+  const [punches, setPunches] = useState<Punches | null>(null);
+  const [staffForm, setStaffForm] = useState({ name: '', email: '', phone: '', password: '' });
   const [pin, setPin] = useState(() => { try { return sessionStorage.getItem(PIN_KEY(token)) || ''; } catch { return ''; } });
   const [pinInput, setPinInput] = useState('');
   const [data, setData] = useState<Data | null>(null);
@@ -41,11 +61,13 @@ export default function PartnerPortal() {
   const [notes, setNotes] = useState<Record<string, string>>({});
 
   const call = useCallback(async (body: Record<string, unknown>, usePin = pin) => {
-    const { data: res, error: err } = await supabase.functions.invoke('partner-portal', { body: { token, pin: usePin, ...body } });
+    const { data: res, error: err } = await supabase.functions.invoke('partner-portal', {
+      body: authMode ? body : { token, pin: usePin, ...body },
+    });
     let payload: any = res;
     if (err) { try { payload = await (err as any).context?.json?.(); } catch { payload = { error: err.message }; } }
     return payload || {};
-  }, [token, pin]);
+  }, [token, pin, authMode]);
 
   const load = useCallback(async (usePin = pin) => {
     setLoading(true);
@@ -56,10 +78,34 @@ export default function PartnerPortal() {
     setError(null);
     setNeedsPin(false);
     setData(r);
-    try { sessionStorage.setItem(PIN_KEY(token), usePin); } catch { /* ignore */ }
+    if (!authMode) { try { sessionStorage.setItem(PIN_KEY(token), usePin); } catch { /* ignore */ } }
   }, [call, pin, token]);
 
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (tab !== 'pontos' || !data) return;
+    let alive = true;
+    setPunches(null);
+    call({ action: 'punches', month: punchMonth }).then((r) => {
+      if (!alive) return;
+      if (r.error) { toast.error(r.error); return; }
+      setPunches(r);
+    });
+    return () => { alive = false; };
+  }, [tab, punchMonth, data?.partner_name]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const addStaff = async () => {
+    setSaving('staff');
+    const r = await call({ action: 'add_staff', ...staffForm });
+    setSaving(null);
+    if (r.error) { toast.error(r.error); return; }
+    toast.success('Funcionário cadastrado. Ele já pode entrar no app com o e-mail e a senha.');
+    setStaffForm({ name: '', email: '', phone: '', password: '' });
+    await load();
+  };
+
+  const wrap = (node: React.ReactNode) => (embedded ? <>{embedded(node)}</> : <div className="min-h-screen bg-background">{node}</div>);
 
   const submitPin = async () => {
     setPin(pinInput);
@@ -86,10 +132,10 @@ export default function PartnerPortal() {
   };
 
   if (loading && !data) {
-    return <div className="min-h-screen flex items-center justify-center bg-background"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
+    return wrap(<div className="min-h-[50vh] flex items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>);
   }
 
-  if (needsPin || (!data && !error)) {
+  if (!authMode && (needsPin || (!data && !error))) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background p-4">
         <Card className="w-full max-w-sm">
@@ -113,11 +159,11 @@ export default function PartnerPortal() {
   }
 
   if (!data) {
-    return <div className="min-h-screen flex items-center justify-center bg-background p-4"><p className="text-muted-foreground">{error}</p></div>;
+    return wrap(<div className="min-h-[50vh] flex items-center justify-center p-4"><p className="text-muted-foreground">{error || 'Painel não disponível.'}</p></div>);
   }
+  const perms = data.perms || { can_add_staff: false, sees_overtime: false, sees_values: false };
 
-  return (
-    <div className="min-h-screen bg-background">
+  return wrap(
       <div className="max-w-3xl mx-auto p-4 space-y-4 pb-10">
         <div className="pt-2">
           <p className="text-xs text-muted-foreground">Escala de coberturas · {data.company_name}</p>
@@ -125,13 +171,100 @@ export default function PartnerPortal() {
           <p className="text-sm text-muted-foreground">{data.staff.length} folguista(s) cadastrado(s)</p>
         </div>
 
-        {data.plans.length === 0 && (
+        <div className="flex gap-1 rounded-lg bg-muted p-1">
+          {([['escala', 'Escala'], ['pontos', 'Pontos'], ['equipe', 'Equipe']] as const).map(([k, label]) => (
+            <button key={k} type="button" onClick={() => setTab(k)}
+              className={`flex-1 rounded-md py-1.5 text-sm font-medium ${tab === k ? 'bg-background shadow' : 'text-muted-foreground'}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'pontos' && (
+          <div className="space-y-3">
+            <Select value={punchMonth} onValueChange={setPunchMonth}>
+              <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {lastMonths().map((m) => <SelectItem key={m} value={m} className="capitalize">{MONTHS[Number(m.slice(5)) - 1]} de {m.slice(0, 4)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            {!punches ? <div className="py-8 text-center"><Loader2 className="h-6 w-6 animate-spin text-primary inline" /></div> : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Dias trabalhados</p><p className="text-xl font-bold">{punches.totals.days}</p></CardContent></Card>
+                  <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Em feriado</p><p className="text-xl font-bold">{punches.totals.holiday_days}</p></CardContent></Card>
+                  {punches.totals.extra_hours !== undefined && (
+                    <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Horas extras</p><p className="text-xl font-bold">{punches.totals.extra_hours}h</p></CardContent></Card>
+                  )}
+                  {punches.values && (
+                    <Card className="border-primary/40"><CardContent className="p-3"><p className="text-xs text-muted-foreground">Total do mês</p><p className="text-xl font-bold text-primary">{brl(punches.values.total)}</p></CardContent></Card>
+                  )}
+                </div>
+                {punches.values && (
+                  <div className="rounded-md border p-3 text-sm space-y-1">
+                    <div className="flex justify-between"><span>{punches.values.pay_mode === 'mensal' ? 'Valor do mês' : `${punches.values.normal_days} diária(s) × ${brl(punches.values.daily_rate)}`}</span><span>{brl(punches.values.base)}</span></div>
+                    <div className="flex justify-between"><span>{punches.totals.holiday_days} feriado(s) × {brl(punches.values.holiday_rate)}</span><span>{brl(punches.values.holiday_value)}</span></div>
+                    <div className="flex justify-between"><span>Horas extras × {brl(punches.values.overtime_hour_rate)}</span><span>{brl(punches.values.overtime_value)}</span></div>
+                    <p className="text-xs text-muted-foreground pt-1">Prévia pelo ponto batido. O valor final é o que a empresa fechar.</p>
+                  </div>
+                )}
+                {punches.days.length === 0 ? (
+                  <Card><CardContent className="p-6 text-sm text-muted-foreground text-center">Nenhum ponto neste mês.</CardContent></Card>
+                ) : (
+                  <div className="divide-y rounded-md border">
+                    {punches.days.map((d, i) => (
+                      <div key={i} className={`p-2.5 text-sm ${d.holiday ? 'bg-amber-50/70 dark:bg-amber-950/20' : ''}`}>
+                        <div className="flex flex-wrap items-center gap-x-2">
+                          <span className="font-medium">{dayLabel(d.date)}</span>
+                          <span className="flex-1 truncate">{d.employee}</span>
+                          <span className="font-mono">{d.entry || '—'} → {d.exit || '—'}</span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {d.location}
+                          {d.holiday ? ` · Feriado: ${d.holiday}` : ''}
+                          {!d.complete ? ' · batida incompleta' : ''}
+                          {d.extra_hours ? ` · ${d.extra_hours}h extra` : ''}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {tab === 'equipe' && (
+          <div className="space-y-3">
+            <Card><CardContent className="p-4 space-y-1">
+              {data.staff.length === 0 && <p className="text-sm text-muted-foreground">Nenhum funcionário vinculado ainda.</p>}
+              {data.staff.map((p) => <p key={p.id} className="text-sm">• {p.name}</p>)}
+            </CardContent></Card>
+            {perms.can_add_staff ? (
+              <Card><CardContent className="p-4 space-y-2">
+                <p className="font-medium text-sm">Cadastrar funcionário</p>
+                <Input placeholder="Nome completo" value={staffForm.name} onChange={(e) => setStaffForm({ ...staffForm, name: e.target.value })} />
+                <Input placeholder="E-mail (login no app)" type="email" value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} />
+                <Input placeholder="WhatsApp (recebe a escala)" inputMode="tel" value={staffForm.phone} onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })} />
+                <Input placeholder="Senha (mínimo 6)" value={staffForm.password} onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })} />
+                <Button className="w-full" onClick={addStaff} disabled={saving === 'staff'}>
+                  {saving === 'staff' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Cadastrar
+                </Button>
+                <p className="text-xs text-muted-foreground">Ele entra no app PONTZAP com esse e-mail e senha e bate o ponto no condomínio do dia.</p>
+              </CardContent></Card>
+            ) : (
+              <p className="text-xs text-muted-foreground text-center">Para incluir ou tirar funcionário, fale com {data.company_name}.</p>
+            )}
+          </div>
+        )}
+
+        {tab === 'escala' && data.plans.length === 0 && (
           <Card><CardContent className="p-6 text-sm text-muted-foreground text-center">
             Nenhuma escala enviada para a sua empresa ainda. Quando chegar, você recebe aviso no WhatsApp.
           </CardContent></Card>
         )}
 
-        {data.plans.map((plan) => {
+        {tab === 'escala' && data.plans.map((plan) => {
           const st = STATUS[plan.status] || { label: plan.status, cls: '' };
           const missing = plan.slots.filter((s) => !s.employee_id).length;
           return (
@@ -186,7 +319,6 @@ export default function PartnerPortal() {
           );
         })}
         {data.company_phone && <p className="text-xs text-center text-muted-foreground">Dúvidas: fale com {data.company_name} · {data.company_phone}</p>}
-      </div>
-    </div>
+      </div>,
   );
 }

@@ -45,6 +45,7 @@ import RotationSchedule from "./pages/RotationSchedule";
 import Overtime from "./pages/Overtime";
 import Partners from "./pages/Partners";
 import PartnerPortal from "./pages/PartnerPortal";
+import MyPartner from "./pages/MyPartner";
 import BlockedAccess from "./pages/BlockedAccess";
 import NotFound from "./pages/NotFound";
 import { Loader2 } from "lucide-react";
@@ -118,6 +119,15 @@ function AppRoutes() {
 
       {/* Portal da empresa parceira — link + PIN, sem login */}
       <Route path="/parceiro/:token" element={<PartnerPortal />} />
+
+      <Route
+        path="/minha-parceira"
+        element={
+          <ProtectedRoute allowedRoles={['employee']}>
+            <MyPartner />
+          </ProtectedRoute>
+        }
+      />
 
       <Route
         path="/parceiras"
