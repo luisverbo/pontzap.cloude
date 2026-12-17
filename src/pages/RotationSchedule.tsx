@@ -450,9 +450,12 @@ export default function RotationSchedule() {
           throw new Error(info?.error || error.message);
         }
         const r = data as any;
-        const extra = [r.noPhone?.length ? `sem WhatsApp: ${r.noPhone.join(', ')}` : '', r.failed?.length ? `falhou: ${r.failed.join(', ')}` : '']
-          .filter(Boolean).join(' · ');
-        toast.success(`Escala enviada para a parceira analisar.${extra ? ` ${extra}.` : ''} Os funcionários ainda não foram avisados.`, { duration: 8000 });
+        const noWa = [...(r.noPhone || []), ...(r.failed || [])];
+        toast.success('Escala enviada: já está no painel da parceira (aba Minha Empresa / link). Os funcionários ainda não foram avisados.', { duration: 8000 });
+        if (noWa.length) {
+          toast.warning(`O aviso por WhatsApp não saiu para ${noWa.join(', ')}. Avise por fora. ` +
+            'Motivo comum: o modelo de mensagem ainda não foi criado/aprovado na Meta (Painel Master → Criar templates na Meta) ou falta o WhatsApp no cadastro.', { duration: 15000 });
+        }
       } else if (send) {
         const wasPublished = plan?.status === 'published';
         const { data, error } = await supabase.functions.invoke('rotation-notify', {
