@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
-import { Loader2, Lock, CheckCircle2, CalendarRange, Clock } from 'lucide-react';
+import { Loader2, Lock, CheckCircle2, CalendarRange, Clock, Download } from 'lucide-react';
 
 /**
  * Portal da empresa parceira — /parceiro/:token
@@ -41,6 +41,48 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   partner_confirmed: { label: 'Você confirmou — aguardando aprovação da empresa', cls: 'bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-100' },
   published: { label: 'Escala aprovada', cls: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-100' },
 };
+const WD_FULL = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+/** Escala aprovada em PDF (A4) para imprimir ou repassar. */
+async function downloadPlanPdf(plan: Plan, partnerName: string, companyName: string | null) {
+  const { jsPDF } = await import('jspdf');
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const header = () => {
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
+    doc.text('Escala de coberturas', 14, 16);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+    doc.text(plan.month_label, W - 14, 16, { align: 'right' });
+    doc.setFontSize(9);
+    doc.text(`${partnerName}${companyName ? `  ·  contratante: ${companyName}` : ''}`, 14, 22);
+    doc.setDrawColor(200); doc.line(14, 25, W - 14, 25);
+    doc.setFillColor(240, 240, 240); doc.rect(14, 28, W - 28, 7, 'F');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
+    doc.text('Dia', 16, 33); doc.text('Condomínio', 52, 33); doc.text('Horário', 122, 33); doc.text('Funcionário', 150, 33);
+    doc.setFont('helvetica', 'normal');
+    return 40;
+  };
+  let y = header();
+  const slots = [...plan.slots].sort((a, b) => a.date.localeCompare(b.date) || a.location.localeCompare(b.location));
+  slots.forEach((s, i) => {
+    if (y > H - 18) { doc.addPage(); y = header(); }
+    const wd = new Date(`${s.date}T12:00:00Z`).getUTCDay();
+    if (wd === 0 || wd === 6) { doc.setFillColor(236, 247, 245); doc.rect(14, y - 4.5, W - 28, 6.5, 'F'); }
+    else if (i % 2) { doc.setFillColor(250, 250, 250); doc.rect(14, y - 4.5, W - 28, 6.5, 'F'); }
+    doc.setFontSize(9);
+    doc.text(`${s.date.slice(8, 10)}/${s.date.slice(5, 7)}  ${WD_FULL[wd]}`, 16, y);
+    doc.text(doc.splitTextToSize(s.location, 66)[0], 52, y);
+    doc.text(s.start && s.end ? `${s.start} às ${s.end}` : '—', 122, y);
+    doc.text(doc.splitTextToSize(s.employee_name || 'a definir', 44)[0], 150, y);
+    y += 6.5;
+  });
+  doc.setFontSize(9); doc.setFont('helvetica', 'bold');
+  doc.text(`Total: ${slots.length} dia(s) de cobertura`, 14, y + 4);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(120);
+  doc.text(`Escala aprovada · gerado pelo PONTZAP em ${new Date().toLocaleString('pt-BR')}`, W / 2, H - 6, { align: 'center' });
+  doc.save(`escala-${plan.month}.pdf`);
+}
+
 const PIN_KEY = (t: string) => `pontzap-partner-pin-${t.slice(0, 12)}`;
 
 /** authMode: dono logado no app (sem link/PIN) — usado em /minha-parceira. */
@@ -314,6 +356,16 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                   </div>
                 )}
                 {plan.partner_note && !plan.editable && <p className="text-xs">Sua observação: <em>{plan.partner_note}</em></p>}
+                {plan.status === 'published' && (
+                  <Button variant="outline" className="w-full" onClick={() => downloadPlanPdf(plan, data.partner_name, data.company_name)}>
+                    <Download className="h-4 w-4 mr-2" />Baixar escala em PDF
+                  </Button>
+                )}
+                {plan.status === 'partner_confirmed' && (
+                  <p className="text-xs text-muted-foreground text-center">
+                    Se a empresa mudar algo, a escala volta para você conferir de novo. O PDF fica disponível depois da aprovação.
+                  </p>
+                )}
               </CardContent>
             </Card>
           );
