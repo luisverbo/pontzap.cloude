@@ -30,14 +30,19 @@ const MONTH_NAMES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
 const dm = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
-const nextMonth = () => {
-  const d = new Date();
-  const n = new Date(d.getFullYear(), d.getMonth() + 1, 1);
-  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+const todayIso = () => new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+/** Segunda-feira de hoje em diante (hoje, se hoje for segunda). */
+const nextMondayIso = () => {
+  const t = new Date(`${todayIso()}T12:00:00Z`);
+  const add = (8 - t.getUTCDay()) % 7;
+  return new Date(t.getTime() + add * 86400000).toISOString().slice(0, 10);
 };
+/** A tela abre no mês da próxima semana (as semanas começam na segunda). */
+const nextMonth = () => nextMondayIso().slice(0, 7);
+const WEEKDAY_FULL = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
 
 interface GuardianCfg { employee_id: string; selected: boolean; off_weekdays: number[] }
-interface FloaterCfg { employee_id: string; selected: boolean; days_per_week: number; off_weekdays: number[] }
+interface FloaterCfg { employee_id: string; selected: boolean; days_per_week: number; off_weekdays: number[]; double_shift?: boolean }
 /** Empresa parceira entra na escala como um "folguista" com várias pessoas. */
 interface PartnerCfg { partner_id: string; selected: boolean; days_per_week: number; per_day: number; off_weekdays: number[] }
 interface PartnerInfo { id: string; name: string; staff: { id: string; name: string }[] }
@@ -108,8 +113,23 @@ export default function RotationSchedule() {
   const [editDate, setEditDate] = useState('');
   const [editFloater, setEditFloater] = useState('');
   const [editPick, setEditPick] = useState<string>('');
+  // Gerar por período: a partir de qual semana e por quantas semanas
+  const [genStart, setGenStart] = useState('');
+  const [genSpan, setGenSpan] = useState<'1' | '2' | 'all'>('all');
+  const [view, setView] = useState<'data' | 'guardiao'>('data');
 
   const weeks = useMemo(() => weeksOfMonth(month), [month]);
+  // Semana inicial padrão: a próxima segunda, se cair neste mês; senão a primeira.
+  useEffect(() => {
+    const nm = nextMondayIso();
+    const w = weeks.find((x) => x.dates[0] === nm) || weeks.find((x) => x.dates[0] > nm) || weeks[0];
+    setGenStart(w?.dates[0] ?? '');
+  }, [weeks]);
+  const genWeeks = useMemo(() => {
+    const i = weeks.findIndex((w) => w.dates[0] === genStart);
+    if (i < 0) return weeks;
+    return genSpan === 'all' ? weeks.slice(i) : weeks.slice(i, i + Number(genSpan));
+  }, [weeks, genStart, genSpan]);
   const nameOf = useCallback(
     (id: string) => (isPartnerSlot(id)
       ? partners.find((p) => p.id === partnerIdOf(id))?.name || 'Empresa parceira'
@@ -183,6 +203,7 @@ export default function RotationSchedule() {
           selected: existing ? !!saved : false,
           days_per_week: saved?.days_per_week ?? 5,
           off_weekdays: saved?.off_weekdays ?? [1],
+          double_shift: !!saved?.double_shift,
         };
       }).sort((a, b) => Number(employees.find((x) => x.id === b.employee_id)?.type === 'substitute')
         - Number(employees.find((x) => x.id === a.employee_id)?.type === 'substitute')));
@@ -269,6 +290,7 @@ export default function RotationSchedule() {
       daysPerWeek: f.days_per_week,
       offWeekdays: f.off_weekdays,
       blockedDates: blockedByEmployee[f.employee_id] ?? [],
+      perDay: f.double_shift ? 2 : 1,
     })),
     ...partnerCfgs.filter((p) => p.selected).map((p) => ({
       id: `${PARTNER_PREFIX}${p.partner_id}`,
@@ -297,8 +319,10 @@ export default function RotationSchedule() {
 
   // ------------------------------------------------------------ ações
   const handleGenerate = () => {
-    if (plan?.status === 'published' && assignments.length &&
-        !window.confirm('Gerar de novo descarta a escala publicada, inclusive trocas que os guardiões fizeram entre si. Continuar?')) {
+    const target = new Set(genWeeks.flatMap((w) => w.dates));
+    const replacing = assignments.filter((a) => target.has(a.date)).length;
+    if (plan?.status === 'published' && replacing &&
+        !window.confirm('Gerar de novo troca as folgas já publicadas desse período, inclusive trocas que os guardiões fizeram entre si. Continuar?')) {
       return;
     }
     if (overlap.length) {
@@ -306,11 +330,15 @@ export default function RotationSchedule() {
       return;
     }
     const r = solveRotation(month, guardianInputs, floaterInputs, { previousWeekday });
-    setAssignments(r.assignments);
-    setPartnerPick({});
-    setWarnings(r.warnings);
+    // Só o período escolhido é trocado; o resto do mês fica como estava.
+    const kept = assignments.filter((a) => !target.has(a.date));
+    const fresh = r.assignments.filter((a) => target.has(a.date));
+    setAssignments([...kept, ...fresh].sort((a, b) => a.date.localeCompare(b.date)));
+    setPartnerPick((pp) => Object.fromEntries(Object.entries(pp).filter(([k]) => !target.has(k.split('|')[1]))));
+    const whole = genWeeks.length === weeks.length;
+    setWarnings(whole ? r.warnings : r.warnings.filter((w) => !/sábado|domingo|fim de semana/i.test(w)));
     setDirty(true);
-    if (!r.warnings.length) toast.success('Escala gerada. Confira e salve.');
+    toast.success(`Folgas geradas para ${genWeeks.length} semana(s): ${dm(genWeeks[0].dates[0])} a ${dm(genWeeks[genWeeks.length - 1].dates[6])}. Confira e salve.`);
   };
 
   const openEdit = (guardianId: string, week: PlanWeek) => {
@@ -374,7 +402,7 @@ export default function RotationSchedule() {
       const config = {
         guardians: guardians.filter((g) => g.selected).map(({ employee_id, off_weekdays }) => ({ employee_id, off_weekdays })),
         floaters: floaters.filter((f) => f.selected)
-          .map(({ employee_id, days_per_week, off_weekdays }) => ({ employee_id, days_per_week, off_weekdays })),
+          .map(({ employee_id, days_per_week, off_weekdays, double_shift }) => ({ employee_id, days_per_week, off_weekdays, double_shift: !!double_shift })),
         partners: partnerCfgs.filter((p) => p.selected)
           .map(({ partner_id, days_per_week, per_day, off_weekdays }) => ({ partner_id, days_per_week, per_day, off_weekdays })),
       };
@@ -461,7 +489,7 @@ export default function RotationSchedule() {
   }, []);
   const monthLabel = (m: string) => `${MONTH_NAMES[Number(m.slice(5)) - 1]} de ${m.slice(0, 4)}`;
 
-  const capacity = floaterInputs.reduce((s, f) => s + f.daysPerWeek, 0);
+  const capacity = floaterInputs.reduce((s, f) => s + f.daysPerWeek * Math.max(1, f.perDay ?? 1), 0);
   const isPublished = plan?.status === 'published';
 
   const editOptionsDates = editing
@@ -614,6 +642,11 @@ export default function RotationSchedule() {
                               className="w-20 h-8"
                             />
                           </div>
+                          <label className="flex items-start gap-2 text-xs">
+                            <Checkbox className="mt-0.5" checked={!!f.double_shift}
+                              onCheckedChange={(v) => { setFloaters(floaters.map((x, j) => (j === i ? { ...x, double_shift: !!v } : x))); setDirty(true); }} />
+                            <span>Pode cobrir <strong>2 folgas no mesmo dia</strong>, se forem no mesmo condomínio (fica o dia todo, um turno depois do outro)</span>
+                          </label>
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-xs text-muted-foreground">Folga fixa:</span>
                             <WeekdayChips
@@ -669,12 +702,45 @@ export default function RotationSchedule() {
               </Card>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <Button onClick={handleGenerate} disabled={!guardianInputs.length || !floaterInputs.length}>
-                <Shuffle className="h-4 w-4 mr-2" />
-                {assignments.length ? 'Gerar de novo' : 'Gerar escala do mês'}
-              </Button>
-            </div>
+            <Card>
+              <CardContent className="p-4 space-y-3">
+                <p className="font-medium text-sm">Gerar folgas</p>
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground">A partir da semana de</Label>
+                    <Select value={genStart} onValueChange={setGenStart}>
+                      <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {weeks.map((w) => (
+                          <SelectItem key={w.dates[0]} value={w.dates[0]}>
+                            segunda {dm(w.dates[0])} a domingo {dm(w.dates[6])}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground">Por quanto tempo</Label>
+                    <Select value={genSpan} onValueChange={(v) => setGenSpan(v as any)}>
+                      <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="1">1 semana</SelectItem>
+                        <SelectItem value="2">15 dias (2 semanas)</SelectItem>
+                        <SelectItem value="all">Até o fim do mês</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <Button onClick={handleGenerate} disabled={!guardianInputs.length || !floaterInputs.length || !genWeeks.length}>
+                    <Shuffle className="h-4 w-4 mr-2" />
+                    Gerar {genWeeks.length ? `${dm(genWeeks[0].dates[0])} a ${dm(genWeeks[genWeeks.length - 1].dates[6])}` : ''}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Só o período escolhido é gerado. As outras semanas do mês ficam como estão (vazias ou com o que você já gerou).
+                  Para outro mês, troque o mês lá em cima.
+                </p>
+              </CardContent>
+            </Card>
 
             {warnings.length > 0 && (
               <Card className="border-warning/40 bg-warning/5">
@@ -698,12 +764,90 @@ export default function RotationSchedule() {
 
             {assignments.length > 0 && (
               <>
-                {/* Escala por guardião */}
+                {/* Resumo */}
+                {(() => {
+                  const usedWeeks = weeks.filter((w) => assignments.some((a) => w.dates.includes(a.date)));
+                  const noWeekend = guardianInputs.filter((g) => !assignments.some((a) => a.guardianId === g.id && [0, 6].includes(weekdayOf(a.date))));
+                  return (
+                    <div className="grid gap-2 grid-cols-2 md:grid-cols-4">
+                      <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Período com folgas</p>
+                        <p className="font-semibold">{usedWeeks.length ? `${dm(usedWeeks[0].dates[0])} a ${dm(usedWeeks[usedWeeks.length - 1].dates[6])}` : '—'}</p>
+                        <p className="text-xs text-muted-foreground">{usedWeeks.length} de {weeks.length} semana(s)</p></CardContent></Card>
+                      <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Folgas extras</p>
+                        <p className="font-semibold">{assignments.length}</p>
+                        <p className="text-xs text-muted-foreground">{guardianInputs.length} guardiões</p></CardContent></Card>
+                      <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Em sábado ou domingo</p>
+                        <p className="font-semibold">{assignments.filter((a) => [0, 6].includes(weekdayOf(a.date))).length}</p>
+                        <p className="text-xs text-muted-foreground">{noWeekend.length ? `sem fim de semana: ${noWeekend.map((g) => g.name.split(' ')[0]).join(', ')}` : 'todos com fim de semana'}</p></CardContent></Card>
+                      <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Quem cobre</p>
+                        {floaterInputs.map((f) => (
+                          <p key={f.id} className="text-sm truncate"><strong>{assignments.filter((a) => a.floaterId === f.id).length}</strong> · {f.name.split(' ').slice(0, 2).join(' ')}</p>
+                        ))}</CardContent></Card>
+                    </div>
+                  );
+                })()}
+
+                {/* Escala */}
                 <Card>
                   <CardHeader className="pb-3">
-                    <CardTitle className="text-base">Folgas extras por semana</CardTitle>
-                    <p className="text-xs text-muted-foreground">Toque numa folga para trocar o dia ou o folguista.</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle className="text-base flex-1">Escala de folgas</CardTitle>
+                      <div className="flex gap-1 rounded-lg bg-muted p-1 text-sm">
+                        {([['data', 'Por data'], ['guardiao', 'Por guardião']] as const).map(([k, label]) => (
+                          <button key={k} type="button" onClick={() => setView(k)}
+                            className={`rounded-md px-3 py-1 font-medium ${view === k ? 'bg-background shadow' : 'text-muted-foreground'}`}>{label}</button>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-xs text-muted-foreground">Toque numa folga para trocar o dia, quem cobre, ou trocar com outro guardião.</p>
                   </CardHeader>
+                  {view === 'data' ? (
+                    <CardContent className="space-y-4">
+                      {weeks.map((w) => {
+                        const inWeek = assignments.filter((a) => w.dates.includes(a.date))
+                          .sort((a, b) => a.date.localeCompare(b.date) || nameOf(a.guardianId).localeCompare(nameOf(b.guardianId)));
+                        return (
+                          <div key={w.index}>
+                            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1.5">
+                              Semana de {dm(w.dates[0])} a {dm(w.dates[6])}
+                              {inWeek.length === 0 && <span className="normal-case font-normal"> — sem folgas geradas</span>}
+                            </p>
+                            {inWeek.length > 0 && (
+                              <div className="overflow-x-auto rounded-md border">
+                                <table className="w-full text-sm min-w-[620px]">
+                                  <thead>
+                                    <tr className="text-left text-xs text-muted-foreground bg-muted/50">
+                                      <th className="py-1.5 px-3 font-medium w-36">Dia</th>
+                                      <th className="py-1.5 px-3 font-medium">Quem folga</th>
+                                      <th className="py-1.5 px-3 font-medium">Condomínio</th>
+                                      <th className="py-1.5 px-3 font-medium">Quem cobre</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {inWeek.map((a, i) => {
+                                      const weekend = [0, 6].includes(weekdayOf(a.date));
+                                      const newDay = i === 0 || inWeek[i - 1].date !== a.date;
+                                      return (
+                                        <tr key={`${a.guardianId}|${a.date}`} onClick={() => openEdit(a.guardianId, w)}
+                                          className={`cursor-pointer hover:bg-muted/50 ${newDay ? 'border-t' : ''} ${weekend ? 'bg-primary/5' : ''}`}>
+                                          <td className="py-2 px-3 whitespace-nowrap font-medium">
+                                            {newDay ? <>{dm(a.date)} <span className="text-muted-foreground font-normal">{WEEKDAY_FULL[weekdayOf(a.date)]}</span></> : ''}
+                                          </td>
+                                          <td className="py-2 px-3">{nameOf(a.guardianId)}</td>
+                                          <td className="py-2 px-3 text-muted-foreground">{locationName(primaryLocationOf(a.guardianId))}</td>
+                                          <td className={`py-2 px-3 ${isPartnerSlot(a.floaterId) ? 'text-sky-700 dark:text-sky-300' : ''}`}>{coverLabel(a)}</td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </CardContent>
+                  ) : (
                   <CardContent className="overflow-x-auto">
                     <table className="w-full text-sm min-w-[640px]">
                       <thead>
@@ -730,7 +874,7 @@ export default function RotationSchedule() {
                                     type="button"
                                     onClick={() => openEdit(g.id, w)}
                                     className={`w-full text-left rounded-md border px-2 py-1.5 hover:border-primary transition-colors ${
-                                      a ? (weekend ? 'border-primary/40 bg-primary/5' : 'border-border/60') : 'border-dashed border-destructive/50 text-destructive'
+                                      a ? (weekend ? 'border-primary/40 bg-primary/5' : 'border-border/60') : 'border-dashed border-border text-muted-foreground'
                                     }`}
                                   >
                                     {a ? (
@@ -738,7 +882,7 @@ export default function RotationSchedule() {
                                         <span className="font-medium">{WEEKDAY_SHORT[weekdayOf(a.date)]} {dm(a.date)}</span>
                                         <span className={`block text-xs truncate ${isPartnerSlot(a.floaterId) ? 'text-sky-700 dark:text-sky-300' : 'text-muted-foreground'}`}>{coverLabel(a)}</span>
                                       </>
-                                    ) : 'sem folga'}
+                                    ) : '—'}
                                   </button>
                                 </td>
                               );
@@ -748,27 +892,50 @@ export default function RotationSchedule() {
                       </tbody>
                     </table>
                   </CardContent>
+                  )}
                 </Card>
 
-                {/* Agenda dos folguistas */}
+                {/* Agenda de quem cobre */}
                 <Card>
-                  <CardHeader className="pb-3"><CardTitle className="text-base">Agenda dos folguistas</CardTitle></CardHeader>
-                  <CardContent className="grid gap-3 md:grid-cols-2">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">Agenda de quem cobre</CardTitle>
+                    <p className="text-xs text-muted-foreground">Onde cada folguista trabalha em cada dia, em ordem de data.</p>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
                     {floaterInputs.map((f) => {
-                      const mine = assignments.filter((a) => a.floaterId === f.id);
+                      const mine = assignments.filter((a) => a.floaterId === f.id)
+                        .sort((a, b) => a.date.localeCompare(b.date));
                       return (
-                        <div key={f.id} className="rounded-lg border border-border/60 p-3">
-                          <p className="font-medium text-sm">{f.name} <span className="text-muted-foreground font-normal">· {mine.length} coberturas</span></p>
-                          <ul className="mt-2 space-y-1 text-xs">
-                            {mine.map((a) => (
-                              <li key={a.date} className="flex gap-2">
-                                <span className="font-mono tabular-nums w-16 shrink-0">{WEEKDAY_SHORT[weekdayOf(a.date)]} {dm(a.date)}</span>
-                                <span className="truncate">{locationName(primaryLocationOf(a.guardianId))} — folga de {nameOf(a.guardianId)}
-                                  {isPartnerSlot(a.floaterId) && <> · <strong>{(() => { const pk = partnerPick[slotKey(a.guardianId, a.date)]; return pk ? nameOf(pk) : 'a definir'; })()}</strong></>}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
+                        <div key={f.id}>
+                          <p className="font-medium text-sm mb-1.5">{f.name} <span className="text-muted-foreground font-normal">· {mine.length} dia(s) de cobertura</span></p>
+                          {mine.length === 0 ? <p className="text-xs text-muted-foreground">Nenhuma cobertura no período.</p> : (
+                            <div className="overflow-x-auto rounded-md border">
+                              <table className="w-full text-sm min-w-[560px]">
+                                <thead>
+                                  <tr className="text-left text-xs text-muted-foreground bg-muted/50">
+                                    <th className="py-1.5 px-3 font-medium w-36">Dia</th>
+                                    <th className="py-1.5 px-3 font-medium">Condomínio</th>
+                                    <th className="py-1.5 px-3 font-medium">Cobre a folga de</th>
+                                    {isPartnerSlot(f.id) && <th className="py-1.5 px-3 font-medium">Funcionário</th>}
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {mine.map((a, i) => {
+                                    const newWeek = i > 0 && !weeks.find((w) => w.dates.includes(a.date))?.dates.includes(mine[i - 1].date);
+                                    const pk = partnerPick[slotKey(a.guardianId, a.date)];
+                                    return (
+                                      <tr key={`${a.guardianId}|${a.date}`} className={`${newWeek ? 'border-t-2 border-border' : 'border-t'} ${[0, 6].includes(weekdayOf(a.date)) ? 'bg-primary/5' : ''}`}>
+                                        <td className="py-1.5 px-3 whitespace-nowrap font-medium">{dm(a.date)} <span className="text-muted-foreground font-normal">{WEEKDAY_FULL[weekdayOf(a.date)]}</span></td>
+                                        <td className="py-1.5 px-3">{locationName(primaryLocationOf(a.guardianId))}</td>
+                                        <td className="py-1.5 px-3 text-muted-foreground">{nameOf(a.guardianId)}</td>
+                                        {isPartnerSlot(f.id) && <td className="py-1.5 px-3">{pk ? nameOf(pk) : <span className="text-amber-700 dark:text-amber-300">a definir</span>}</td>}
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
                         </div>
                       );
                     })}

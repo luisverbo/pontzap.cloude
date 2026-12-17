@@ -50,6 +50,10 @@ export interface FloaterInput {
    * folguistas ela tiver.
    */
   perDay?: number;
+  /**
+   * Pessoa (não empresa) com perDay 2: só dobra quando as duas folgas são no
+   * MESMO condomínio (turnos seguidos) — conta como 1 dia de trabalho dele.
+   */
   /** Empresa parceira: não tem a regra de "1 sáb/dom livre por mês". */
   company?: boolean;
 }
@@ -202,7 +206,8 @@ function solveWeek(
   const floaterWeekCount = new Map<string, number>();
   const busy = new Map<string, number>(); // `${floaterId}|${date}` → coberturas no dia
   const result: Assignment[] = [];
-  let capacityLeft = floaters.reduce((sum, f) => sum + Math.max(0, f.daysPerWeek), 0);
+  const busyLoc = new Map<string, string | null>(); // condomínio da 1ª cobertura do dia
+  let capacityLeft = floaters.reduce((sum, f) => sum + Math.max(0, f.daysPerWeek) * Math.max(1, f.perDay ?? 1), 0);
   let steps = 0;
 
   const dfs = (i: number): boolean => {
@@ -215,10 +220,15 @@ function solveWeek(
       const f = floaters.find((x) => x.id === c.floaterId)!;
       const dayCount = busy.get(key) ?? 0;
       if (dayCount >= Math.max(1, f.perDay ?? 1)) continue;
+      // Pessoa só dobra no mesmo condomínio; empresa tem várias pessoas.
+      if (dayCount > 0 && !f.company && (!g.locationId || busyLoc.get(key) !== g.locationId)) continue;
       const count = floaterWeekCount.get(f.id) ?? 0;
-      if (count >= f.daysPerWeek) continue;
+      // Empresa: o limite semanal é de coberturas; pessoa: de dias trabalhados.
+      const addsDay = f.company || dayCount === 0;
+      if (addsDay && count >= f.daysPerWeek * (f.company ? Math.max(1, f.perDay ?? 1) : 1)) continue;
       busy.set(key, dayCount + 1);
-      floaterWeekCount.set(f.id, count + 1);
+      if (dayCount === 0) busyLoc.set(key, g.locationId);
+      floaterWeekCount.set(f.id, addsDay ? count + 1 : count);
       capacityLeft--;
       result.push({ guardianId: g.id, floaterId: f.id, date: c.date });
       if (dfs(i + 1)) return true;
@@ -337,7 +347,7 @@ export function solveRotation(
   }
 
   // Capacidade: dias de cobertura por semana x folgas extras necessárias.
-  const capacity = floaters.reduce((s, f) => s + Math.max(0, f.daysPerWeek), 0);
+  const capacity = floaters.reduce((s, f) => s + Math.max(0, f.daysPerWeek) * Math.max(1, f.perDay ?? 1), 0);
   if (capacity < guardians.length) {
     warnings.push(
       `Os folguistas cobrem ${capacity} dia(s) por semana, mas são ${guardians.length} guardiões. ` +
@@ -395,6 +405,7 @@ export function validateRotation(
   const fmt = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)} (${WEEKDAY_SHORT[weekdayOf(iso)]})`;
 
   const busy = new Map<string, number>();
+  const firstLoc = new Map<string, string | null>();
   for (const a of assignments) {
     const gu = g.get(a.guardianId);
     const fl = f.get(a.floaterId);
@@ -410,15 +421,24 @@ export function validateRotation(
     if (n > perDay) {
       problems.push(perDay === 1
         ? `${fl.name} está em dois condomínios em ${fmt(a.date)}.`
-        : `${fl.name} tem ${n} coberturas em ${fmt(a.date)}, mas só ${perDay} folguista(s).`);
+        : fl.company ? `${fl.name} tem ${n} coberturas em ${fmt(a.date)}, mas só ${perDay} folguista(s).`
+          : `${fl.name} tem ${n} coberturas em ${fmt(a.date)} (o máximo dele é ${perDay}).`);
+    } else if (n > 1 && !fl.company) {
+      const first = firstLoc.get(key);
+      if (!gu.locationId || first !== gu.locationId) {
+        problems.push(`${fl.name} só pode cobrir 2 folgas no mesmo dia se forem no mesmo condomínio (${fmt(a.date)}).`);
+      }
     }
+    if (n === 1) firstLoc.set(key, gu.locationId);
     busy.set(key, n);
   }
 
   for (const w of weeks) {
     const inWeek = assignments.filter((a) => w.dates.includes(a.date));
     for (const fl of floaters) {
-      const n = inWeek.filter((a) => a.floaterId === fl.id).length;
+      const mineW = inWeek.filter((a) => a.floaterId === fl.id);
+      // Empresa conta coberturas; pessoa conta dias (dobra no mesmo dia = 1 dia).
+      const n = fl.company ? Math.ceil(mineW.length / Math.max(1, fl.perDay ?? 1)) : new Set(mineW.map((a) => a.date)).size;
       if (n > fl.daysPerWeek) {
         problems.push(`${fl.name} passou de ${fl.daysPerWeek} dias na semana de ${fmt(w.dates[0])} (${n} dias).`);
       }
