@@ -393,6 +393,9 @@ export function solveRotation(
  * Confere uma escala (inclusive depois de ajustes manuais) contra as regras
  * duras. Devolve os problemas em português; lista vazia = tudo certo.
  */
+/** Prefixo dos avisos que não impedem salvar. */
+export const SOFT = 'Atenção:';
+
 export function validateRotation(
   weeks: PlanWeek[],
   assignments: Assignment[],
@@ -418,15 +421,15 @@ export function validateRotation(
     const key = `${a.floaterId}|${a.date}`;
     const n = (busy.get(key) ?? 0) + 1;
     const perDay = Math.max(1, fl.perDay ?? 1);
-    if (n > perDay) {
-      problems.push(perDay === 1
-        ? `${fl.name} está em dois condomínios em ${fmt(a.date)}.`
-        : fl.company ? `${fl.name} tem ${n} coberturas em ${fmt(a.date)}, mas só ${perDay} folguista(s).`
-          : `${fl.name} tem ${n} coberturas em ${fmt(a.date)} (o máximo dele é ${perDay}).`);
-    } else if (n > 1 && !fl.company) {
+    // Avisos que começam com "Atenção:" NÃO travam o salvar — quem decide é a empresa.
+    if (fl.company) {
+      if (n > perDay) problems.push(`${SOFT} ${fl.name} tem ${n} coberturas em ${fmt(a.date)} (você configurou ${perDay} por dia).`);
+    } else if (n > 2) {
+      problems.push(`${fl.name} tem ${n} coberturas em ${fmt(a.date)} — o máximo é 2 no mesmo dia.`);
+    } else if (n === 2) {
       const first = firstLoc.get(key);
       if (!gu.locationId || first !== gu.locationId) {
-        problems.push(`${fl.name} só pode cobrir 2 folgas no mesmo dia se forem no mesmo condomínio (${fmt(a.date)}).`);
+        problems.push(`${SOFT} ${fl.name} cobre 2 folgas em ${fmt(a.date)} em condomínios diferentes. Confira se é isso mesmo.`);
       }
     }
     if (n === 1) firstLoc.set(key, gu.locationId);
@@ -440,7 +443,7 @@ export function validateRotation(
       // Empresa conta coberturas; pessoa conta dias (dobra no mesmo dia = 1 dia).
       const n = fl.company ? Math.ceil(mineW.length / Math.max(1, fl.perDay ?? 1)) : new Set(mineW.map((a) => a.date)).size;
       if (n > fl.daysPerWeek) {
-        problems.push(`${fl.name} passou de ${fl.daysPerWeek} dias na semana de ${fmt(w.dates[0])} (${n} dias).`);
+        problems.push(`${fl.company ? `${SOFT} ` : ''}${fl.name} passou de ${fl.daysPerWeek} dias na semana de ${fmt(w.dates[0])} (${n} dias).`);
       }
     }
     for (const gu of guardians) {

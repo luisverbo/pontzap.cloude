@@ -16,7 +16,7 @@ import { useEmployees } from '@/hooks/useEmployees';
 import { useLocations } from '@/hooks/useLocations';
 import { getCompanyScope, NO_COMPANY_ID } from '@/lib/companyScope';
 import {
-  solveRotation, validateRotation, weeksOfMonth, weekdayOf, WEEKDAY_SHORT,
+  solveRotation, validateRotation, weeksOfMonth, weekdayOf, WEEKDAY_SHORT, SOFT,
   type Assignment, type GuardianInput, type FloaterInput, type PlanWeek,
 } from '@/lib/rotationSolver';
 import { toast } from 'sonner';
@@ -310,10 +310,13 @@ export default function RotationSchedule() {
   };
   const hasPartnerSlots = assignments.some((a) => isPartnerSlot(a.floaterId));
 
-  const problems = useMemo(
+  const allProblems = useMemo(
     () => validateRotation(weeks, assignments, guardianInputs, floaterInputs),
     [weeks, assignments, guardianInputs, floaterInputs],
   );
+  // Só os problemas de verdade travam o salvar; "Atenção:" é só um aviso.
+  const problems = useMemo(() => allProblems.filter((p) => !p.startsWith(SOFT)), [allProblems]);
+  const softProblems = useMemo(() => allProblems.filter((p) => p.startsWith(SOFT)), [allProblems]);
 
   const overlap = guardians.filter((g) => g.selected && floaters.find((f) => f.selected && f.employee_id === g.employee_id));
 
@@ -645,7 +648,7 @@ export default function RotationSchedule() {
                           <label className="flex items-start gap-2 text-xs">
                             <Checkbox className="mt-0.5" checked={!!f.double_shift}
                               onCheckedChange={(v) => { setFloaters(floaters.map((x, j) => (j === i ? { ...x, double_shift: !!v } : x))); setDirty(true); }} />
-                            <span>Pode cobrir <strong>2 folgas no mesmo dia</strong>, se forem no mesmo condomínio (fica o dia todo, um turno depois do outro)</span>
+                            <span>Deixar o <strong>gerador</strong> juntar 2 folgas no mesmo dia (mesmo condomínio). Desmarcado: o gerador nunca junta — você junta na mão, tocando na folga.</span>
                           </label>
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-xs text-muted-foreground">Folga fixa:</span>
@@ -747,6 +750,16 @@ export default function RotationSchedule() {
                 <CardContent className="p-4 space-y-1">
                   {warnings.map((w) => (
                     <p key={w} className="text-sm flex items-start gap-2"><AlertTriangle className="h-4 w-4 text-warning mt-0.5 shrink-0" />{w}</p>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+
+            {softProblems.length > 0 && (
+              <Card className="border-warning/40 bg-warning/5">
+                <CardContent className="p-4 space-y-1">
+                  {softProblems.map((p) => (
+                    <p key={p} className="text-sm flex items-start gap-2"><AlertTriangle className="h-4 w-4 text-warning mt-0.5 shrink-0" />{p} <span className="text-muted-foreground">(pode salvar assim)</span></p>
                   ))}
                 </CardContent>
               </Card>
@@ -1031,8 +1044,9 @@ export default function RotationSchedule() {
               );
             })()}
             <p className="text-xs text-muted-foreground">
-              Se a troca quebrar alguma regra (folguista em dois lugares, passar dos dias dele…), o aviso aparece em
-              vermelho e o salvar fica travado até corrigir.
+              Pode colocar <strong>2 folgas no mesmo dia</strong> para o mesmo folguista (ex.: os dois turnos do mesmo condomínio) — é só
+              escolher o mesmo dia e o mesmo folguista para os dois guardiões. Só trava se quebrar regra de verdade
+              (folga fixa do guardião, 3 no mesmo dia, passar dos dias da semana).
             </p>
             <Button className="w-full" onClick={applyEdit}>Aplicar</Button>
           </div>
