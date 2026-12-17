@@ -253,6 +253,31 @@ serve(async (req: Request): Promise<Response> => {
       return json({ error: "Erro ao registrar ponto" }, 500);
     }
 
+    // 6-parceira. Funcionário de empresa parceira bateu a entrada num
+    // condomínio que a empresa dele cobre hoje e ninguém foi escalado: ele
+    // passa a constar como quem cobriu aquela folga (best-effort).
+    if (type === "entry") {
+      try {
+        const { data: me } = await supabase.from("employees").select("partner_id").eq("id", employee.id).maybeSingle();
+        const partnerId = (me as { partner_id?: string | null } | null)?.partner_id;
+        if (partnerId) {
+          const day = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
+          }).format(new Date(timestamp));
+          const { data: already } = await supabase.from("day_offs").select("id")
+            .eq("date", day).eq("substitute_id", employee.id).limit(1);
+          if (!(already || []).length) {
+            const { data: open } = await supabase.from("day_offs").select("id")
+              .eq("date", day).eq("partner_id", partnerId).eq("cover_location_id", location.id).is("substitute_id", null);
+            const ids = (open || []).map((o: { id: string }) => o.id);
+            if (ids.length) await supabase.from("day_offs").update({ substitute_id: employee.id }).in("id", ids);
+          }
+        }
+      } catch (e) {
+        console.error("partner cover auto-assign:", e);
+      }
+    }
+
     // 6a. Aviso no WhatsApp disparado pelo SERVIDOR: não depende do celular
     // do guardião continuar aberto/com sinal depois de bater o ponto.
     // (send-whatsapp garante um aviso só, mesmo que o app também peça.)

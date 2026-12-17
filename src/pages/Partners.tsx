@@ -129,14 +129,25 @@ export default function Partners() {
       const taken = partners.find((x) => form.owner_employee_id && x.owner_employee_id === form.owner_employee_id
         && (editing === 'new' || x.id !== (editing as Partner)?.id));
       if (taken) { toast.error(`Essa pessoa já é responsável pela ${taken.name}.`); setBusy(null); return; }
+      let partnerId = editing && editing !== 'new' ? editing.id : '';
       if (editing === 'new') {
-        const { error } = await supabase.from('partner_companies' as any).insert({ ...payload, company_id: companyId });
+        const { data: created, error } = await supabase.from('partner_companies' as any)
+          .insert({ ...payload, company_id: companyId }).select('id').single();
         if (error) throw error;
-        toast.success('Empresa parceira cadastrada. Agora defina o PIN e vincule os folguistas.');
+        partnerId = (created as any).id;
+        toast.success('Empresa parceira cadastrada. Agora vincule os funcionários dela em "Folguistas".');
       } else if (editing) {
         const { error } = await supabase.from('partner_companies' as any).update(payload).eq('id', editing.id);
         if (error) throw error;
         toast.success('Dados salvos.');
+      }
+      // O dono também trabalha pela empresa: entra na equipe dela (e, com isso,
+      // em todos os condomínios).
+      if (form.owner_employee_id && partnerId) {
+        const { error } = await supabase.from('employees')
+          .update({ partner_id: partnerId, type: 'substitute' } as any).eq('id', form.owner_employee_id);
+        if (error) throw error;
+        await refetchEmployees?.();
       }
       setEditing(null);
       await load();
@@ -450,7 +461,8 @@ export default function Partners() {
         <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
           <DialogHeader><DialogTitle>Folguistas da {staffFor?.name}</DialogTitle></DialogHeader>
           <p className="text-xs text-muted-foreground">
-            Marque quem é da empresa. Eles precisam estar cadastrados em Funcionários (entram no app e batem ponto normalmente).
+            Marque quem é da empresa. Quem entra aqui já fica liberado para bater ponto em <strong>todos os condomínios</strong>
+            (para tirar algum, edite os locais dele em Funcionários).
           </p>
           <div className="space-y-1 max-h-[50vh] overflow-y-auto">
             {candidates.length === 0 && <p className="text-sm text-muted-foreground">Nenhum funcionário disponível.</p>}

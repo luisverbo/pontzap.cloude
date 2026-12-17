@@ -141,6 +141,9 @@ export default function ClockIn() {
   // Passagem de turno: quem sai deixa recado (diálogo abre após a saída);
   // quem entra vê os recados ainda não lidos do local e dá "ciente".
   const [handoverOpen, setHandoverOpen] = useState(false);
+  // Locais em que o funcionário pode bater ponto (com coordenadas), para
+  // escolher o mais perto quando ele roda por vários condomínios.
+  const [linkedLocations, setLinkedLocations] = useState<{ id: string; latitude: number; longitude: number }[]>([]);
   const { locations: myLocations } = useLocations();
   const { handovers, refetch: refetchHandovers } = useHandovers({ limit: 20 });
   const pendingHandovers = handovers.filter(
@@ -362,6 +365,13 @@ export default function ClockIn() {
         if (employee) {
           const primaryLocation = employee.employee_locations?.find((l: any) => l.is_primary);
           const firstLocation = employee.employee_locations?.[0];
+          const linkedIds = ((employee as any).employee_locations || []).map((l: any) => l.location_id);
+          if (linkedIds.length > 1) {
+            const { data: locRows } = await supabase.from('locations').select('id, latitude, longitude').in('id', linkedIds);
+            setLinkedLocations((locRows || []) as any);
+          } else {
+            setLinkedLocations([]);
+          }
 
           // Folguista cobrindo uma folga hoje bate o ponto no condomínio da
           // cobertura, não no cadastro fixo dele.
@@ -414,6 +424,25 @@ export default function ClockIn() {
   // Edge Function (correct timezone, value from the DB, RLS-safe), so there is
   // no client-side auto-creation anymore.
 
+  /**
+   * Condomínio de uma batida sem QR. Quem roda por vários condomínios
+   * (folguista / funcionário de parceira): almoço e saída vão no mesmo local
+   * da entrada de hoje; senão, o local vinculado mais perto do GPS.
+   */
+  const resolveLocationId = (type: ClockType): string | null => {
+    if (type !== 'entry') {
+      const entry = todayRecords.find((r) => r.type === 'entry');
+      if (entry?.location_id) return entry.location_id;
+    }
+    if (linkedLocations.length > 1 && location && !todayCoverage) {
+      const d2 = (l: { latitude: number; longitude: number }) =>
+        (l.latitude - location.lat) ** 2 + (l.longitude - location.lng) ** 2;
+      const nearest = [...linkedLocations].sort((a, b) => d2(a) - d2(b))[0];
+      if (nearest) return nearest.id;
+    }
+    return employeeData?.locationId || null;
+  };
+
   const sendWhatsAppNotification = async (clockRecordId: string, type: ClockType, method: 'qr' | 'gps') => {
     try {
       console.log('Sending WhatsApp notification for clock record:', clockRecordId);
@@ -461,7 +490,7 @@ export default function ClockIn() {
 
     setLoading(type);
 
-    const locationId = employeeData?.locationId || null;
+    const locationId = resolveLocationId(type);
     const result = await clockIn(type, locationId!, 'gps', location.lat, location.lng, photo || undefined);
 
     if (result.success && result.recordId) {
@@ -494,7 +523,7 @@ export default function ClockIn() {
 
     setLoading(type);
 
-    const locationId = employeeData?.locationId || null;
+    const locationId = resolveLocationId(type);
     const result = await clockIn(type, locationId!, 'gps', location.lat, location.lng, photo || undefined);
 
     if (result.success && result.recordId) {
