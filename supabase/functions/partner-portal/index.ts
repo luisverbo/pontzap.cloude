@@ -26,6 +26,21 @@ const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "jul
   "agosto", "setembro", "outubro", "novembro", "dezembro"];
 const monthLabel = (m: string) => `${MONTHS[Number(m.slice(5, 7)) - 1]} de ${m.slice(0, 4)}`;
 
+const dowOf = (d: string) => new Date(`${d}T12:00:00Z`).getUTCDay();
+const addDays = (d: string, n: number) => new Date(new Date(`${d}T12:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);
+const mondayOf = (d: string) => addDays(d, -((dowOf(d) + 6) % 7));
+/** Semanas (segunda a domingo) que começam dentro do mês — igual à tela da empresa. */
+function weeksOfMonth(month: string): string[][] {
+  const first = `${month}-01`;
+  let mon = addDays(first, (8 - dowOf(first)) % 7);
+  const out: string[][] = [];
+  while (mon.slice(0, 7) === month) {
+    out.push(Array.from({ length: 7 }, (_, i) => addDays(mon, i)));
+    mon = addDays(mon, 7);
+  }
+  return out;
+}
+
 async function sha256Hex(text: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -118,6 +133,201 @@ serve(async (req: Request): Promise<Response> => {
       .map((e: any) => ({ id: e.id, name: nameByUser.get(e.user_id) || "Folguista" }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const staffName = (id: string | null) => staff.find((s) => s.id === id)?.name ?? null;
+
+    // Guardiões que a parceira cobre (fixos ativos; a empresa pode limitar).
+    const coveredGuardians = async (from: string, to: string) => {
+      const { data: emps } = await db.from("employees")
+        .select("id, user_id, type, partner_id, is_active, employee_locations(location_id, is_primary)")
+        .eq("company_id", partner.company_id).eq("is_active", true);
+      let list = (emps || []).filter((e: any) => e.type !== "substitute" && !e.partner_id);
+      const only: string[] | null = partner.covered_guardian_ids;
+      if (Array.isArray(only)) list = list.filter((e: any) => only.includes(e.id));
+      const ids = list.map((e: any) => e.id);
+      if (!ids.length) return [];
+      const [{ data: profs }, { data: fixed }, { data: offs }] = await Promise.all([
+        db.from("profiles").select("id, name").in("id", list.map((e: any) => e.user_id)),
+        db.from("fixed_schedules").select("employee_id, day_of_week, works").in("employee_id", ids),
+        db.from("day_offs").select("employee_id, date, partner_id, rotation_plan_id").in("employee_id", ids).gte("date", from).lte("date", to),
+      ]);
+      const locIds = [...new Set(list.map((e: any) => (e.employee_locations?.find((l: any) => l.is_primary) || e.employee_locations?.[0])?.location_id).filter(Boolean))];
+      const { data: locs } = locIds.length ? await db.from("locations").select("id, name").in("id", locIds) : { data: [] as any[] };
+      const pname = new Map((profs || []).map((p: any) => [p.id, p.name]));
+      const lname = new Map((locs || []).map((l: any) => [l.id, l.name]));
+      return list.map((e: any) => {
+        const loc = (e.employee_locations?.find((l: any) => l.is_primary) || e.employee_locations?.[0])?.location_id ?? null;
+        const off = [...new Set((fixed || []).filter((f: any) => f.employee_id === e.id && f.works === false).map((f: any) => Number(f.day_of_week)))];
+        return {
+          id: e.id,
+          name: pname.get(e.user_id) || "Guardião",
+          location_id: loc,
+          location: loc ? lname.get(loc) || "Condomínio" : "sem condomínio",
+          off_weekdays: off.length ? off : [1],
+          // folgas que NÃO são desta parceira (ficam bloqueadas)
+          blocked: (offs || []).filter((o: any) => o.employee_id === e.id && o.partner_id !== partner.id).map((o: any) => o.date),
+        };
+      }).sort((a: any, b: any) => a.name.localeCompare(b.name));
+    };
+
+    // Avisa a empresa contratante que há escala para aprovar.
+    const notifyCompany = async (month: string, headline: string, detail: string, note: string | null) => {
+      try {
+        const cfg = await resolveWhatsAppConfig(db);
+        if (!cfg) return;
+        const { data: recips } = await db.from("notification_recipients")
+          .select("whatsapp, scope_type, receives_alerts, is_location_admin").eq("company_id", partner.company_id);
+        const targets = (recips || []).filter((r: any) => r.scope_type === "all" && r.receives_alerts !== false && !r.is_location_admin);
+        const ml = monthLabel(month);
+        const text = `✅ *${headline}*\n\n${partner.name} — escala de coberturas de ${ml}.\n` +
+          `Alterações: ${detail}.${note ? `\nObservação: ${note}` : ""}\n\nAbra o PONTZAP em *Escala 5x2* para aprovar e publicar.`;
+        for (const t of targets) {
+          await sendNotification(db, cfg, t.whatsapp, text, {
+            template: "parceira_confirmou", params: [partner.name, ml, detail], buttons: ["ack"],
+            log: { companyId: partner.company_id, kind: `Escala ${ml} — parceira enviou para aprovar` },
+          });
+        }
+      } catch (e) {
+        console.error("partner notify company:", e);
+      }
+    };
+    const EDITABLE = ["partner_review", "partner_confirmed"];
+    // Mexeu depois de confirmar? Volta para "em análise" até confirmar de novo.
+    const touchPlan = async (plan: any, change: Record<string, unknown>) => {
+      const changes = Array.isArray(plan.partner_changes) ? plan.partner_changes : [];
+      changes.push({ at: new Date().toISOString(), ...change });
+      await db.from("rotation_plans").update({
+        partner_changes: changes,
+        ...(plan.status === "partner_confirmed" ? { status: "partner_review", partner_confirmed_at: null } : {}),
+      }).eq("id", plan.id);
+    };
+
+    // ------------------------------------------------------------ plan_context
+    if (action === "plan_context") {
+      const month = /^\d{4}-\d{2}$/.test(String(body?.month ?? "")) ? String(body.month) : "";
+      if (!month) return json({ error: "Mês inválido." }, 400);
+      const weeks = weeksOfMonth(month);
+      if (!weeks.length) return json({ error: "Mês sem semanas." }, 400);
+      const guardians = await coveredGuardians(weeks[0][0], weeks[weeks.length - 1][6]);
+      const { data: plan } = await db.from("rotation_plans").select("id, status").eq("company_id", partner.company_id).eq("month", `${month}-01`).maybeSingle();
+      const { data: mine } = plan
+        ? await db.from("day_offs").select("employee_id, date, substitute_id").eq("rotation_plan_id", plan.id).eq("partner_id", partner.id)
+        : { data: [] as any[] };
+      return json({
+        month, weeks, guardians, staff,
+        plan: plan ? { id: plan.id, status: plan.status } : null,
+        existing: (mine || []).map((o: any) => ({ guardianId: o.employee_id, date: o.date, employeeId: o.substitute_id })),
+      });
+    }
+
+    // ------------------------------------------------------------ submit_plan
+    if (action === "submit_plan") {
+      const month = /^\d{4}-\d{2}$/.test(String(body?.month ?? "")) ? String(body.month) : "";
+      const weekStarts: string[] = Array.isArray(body?.weekStarts) ? body.weekStarts.map(String) : [];
+      const items: { guardianId: string; date: string; employeeId?: string | null }[] = Array.isArray(body?.assignments) ? body.assignments : [];
+      const note = String(body?.note ?? "").trim().slice(0, 500) || null;
+      if (!month || !weekStarts.length) return json({ error: "Escolha o mês e o período." }, 400);
+      const weeks = weeksOfMonth(month).filter((w) => weekStarts.includes(w[0]));
+      if (!weeks.length) return json({ error: "Período inválido." }, 400);
+      const period = new Set(weeks.flat());
+      const guardians = await coveredGuardians(weeks[0][0], weeks[weeks.length - 1][6]);
+      const gById = new Map(guardians.map((g: any) => [g.id, g]));
+
+      // Regras: 1 folga extra por guardião por semana, fora da folga fixa e de outra folga.
+      const seen = new Set<string>();
+      for (const a of items) {
+        const g: any = gById.get(String(a.guardianId));
+        const date = String(a.date);
+        if (!g) return json({ error: "Guardião fora da sua lista de cobertura." }, 400);
+        if (!period.has(date)) return json({ error: `${g.name}: ${date.slice(8, 10)}/${date.slice(5, 7)} fora do período escolhido.` }, 400);
+        if (g.off_weekdays.includes(dowOf(date))) return json({ error: `${g.name}: ${date.slice(8, 10)}/${date.slice(5, 7)} já é a folga fixa dele.` }, 400);
+        if (g.blocked.includes(date)) return json({ error: `${g.name} já tem outra folga em ${date.slice(8, 10)}/${date.slice(5, 7)}.` }, 400);
+        const wk = `${g.id}|${mondayOf(date)}`;
+        if (seen.has(wk)) return json({ error: `${g.name} ficou com 2 folgas extras na mesma semana.` }, 400);
+        seen.add(wk);
+        if (a.employeeId && !staffIds.includes(String(a.employeeId))) return json({ error: "Funcionário não é da sua empresa." }, 400);
+      }
+
+      let { data: plan } = await db.from("rotation_plans").select("*").eq("company_id", partner.company_id).eq("month", `${month}-01`).maybeSingle();
+      if (plan?.status === "published") {
+        return json({ error: "A escala deste mês já foi aprovada. Para mudar, fale com a empresa." }, 409);
+      }
+      const cfgGuardians = guardians.map((g: any) => ({ employee_id: g.id, off_weekdays: g.off_weekdays }));
+      if (!plan) {
+        const { data: created, error } = await db.from("rotation_plans").insert({
+          company_id: partner.company_id, month: `${month}-01`, status: "draft",
+          config: { guardians: cfgGuardians, floaters: [], partners: [{ partner_id: partner.id, days_per_week: 7, per_day: Math.max(1, staff.length), off_weekdays: [] }] },
+        }).select("*").single();
+        if (error) return json({ error: "Não foi possível criar a escala." }, 500);
+        plan = created;
+      } else {
+        const cfg = plan.config || {};
+        const partners = Array.isArray(cfg.partners) ? cfg.partners : [];
+        if (!partners.some((x: any) => x.partner_id === partner.id)) {
+          partners.push({ partner_id: partner.id, days_per_week: 7, per_day: Math.max(1, staff.length), off_weekdays: [] });
+        }
+        const gs = Array.isArray(cfg.guardians) ? cfg.guardians : [];
+        for (const g of cfgGuardians) if (!gs.some((x: any) => x.employee_id === g.employee_id)) gs.push(g);
+        await db.from("rotation_plans").update({ config: { ...cfg, partners, guardians: gs } }).eq("id", plan.id);
+      }
+
+      // Troca só as coberturas DESTA parceira no período escolhido.
+      const from = weeks[0][0], to = weeks[weeks.length - 1][6];
+      const { error: delErr } = await db.from("day_offs").delete()
+        .eq("rotation_plan_id", plan.id).eq("partner_id", partner.id).gte("date", from).lte("date", to);
+      if (delErr) return json({ error: "Não foi possível salvar." }, 500);
+      if (items.length) {
+        const rows = items.map((a) => {
+          const g: any = gById.get(String(a.guardianId));
+          return {
+            company_id: partner.company_id, employee_id: g.id, date: String(a.date), kind: "extra",
+            notes: "Escala 5x2 (criada pela parceira)", rotation_plan_id: plan.id,
+            cover_location_id: g.location_id, partner_id: partner.id, substitute_id: a.employeeId || null,
+          };
+        });
+        const { error } = await db.from("day_offs").insert(rows);
+        if (error) {
+          console.error("submit_plan insert:", error);
+          return json({ error: /duplicate|unique/i.test(error.message) ? "Algum guardião já tem folga nesse dia. Gere de novo." : "Não foi possível salvar." }, 409);
+        }
+      }
+      const desc = `escala criada pela parceira (${weeks.length} semana(s), ${items.length} folga(s), ${from.slice(8, 10)}/${from.slice(5, 7)} a ${to.slice(8, 10)}/${to.slice(5, 7)})`;
+      const changes = Array.isArray(plan.partner_changes) ? plan.partner_changes : [];
+      changes.push({ at: new Date().toISOString(), date: from, location: "—", from: "—", to: desc });
+      await db.from("rotation_plans").update({
+        status: "partner_confirmed", partner_confirmed_at: new Date().toISOString(),
+        partner_sent_at: plan.partner_sent_at ?? new Date().toISOString(), partner_note: note, partner_changes: changes,
+      }).eq("id", plan.id);
+      await notifyCompany(month, "Escala criada pela parceira", desc, note);
+      return json({ success: true, planId: plan.id });
+    }
+
+    // ------------------------------------------------------------ move (trocar o dia)
+    if (action === "move") {
+      const dayOffId = String(body?.dayOffId ?? "");
+      const newDate = String(body?.newDate ?? "");
+      const { data: off } = await db.from("day_offs")
+        .select("id, date, employee_id, partner_id, rotation_plan_id, cover_location_id").eq("id", dayOffId).maybeSingle();
+      if (!off || off.partner_id !== partner.id) return json({ error: "Cobertura não encontrada." }, 404);
+      const { data: plan } = await db.from("rotation_plans").select("id, status, partner_changes").eq("id", off.rotation_plan_id).maybeSingle();
+      if (!plan || !EDITABLE.includes(plan.status)) return json({ error: "Esta escala já foi aprovada. Fale com a empresa para mudar." }, 409);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate) || mondayOf(newDate) !== mondayOf(off.date)) {
+        return json({ error: "Escolha um dia da mesma semana (segunda a domingo)." }, 400);
+      }
+      if (newDate === off.date) return json({ success: true });
+      const { data: fixed } = await db.from("fixed_schedules").select("day_of_week").eq("employee_id", off.employee_id).eq("works", false);
+      if ((fixed || []).some((f: any) => Number(f.day_of_week) === dowOf(newDate))) {
+        return json({ error: "Esse dia já é a folga fixa do guardião." }, 400);
+      }
+      const { data: clash } = await db.from("day_offs").select("id").eq("employee_id", off.employee_id).eq("date", newDate).limit(1);
+      if ((clash || []).length) return json({ error: "O guardião já tem outra folga nesse dia." }, 409);
+      const { error } = await db.from("day_offs").update({ date: newDate }).eq("id", off.id);
+      if (error) return json({ error: "Não foi possível trocar o dia." }, 500);
+      const { data: loc } = await db.from("locations").select("name").eq("id", off.cover_location_id).maybeSingle();
+      await touchPlan(plan, {
+        date: newDate, location: loc?.name ?? "",
+        from: `dia ${off.date.slice(8, 10)}/${off.date.slice(5, 7)}`, to: `dia ${newDate.slice(8, 10)}/${newDate.slice(5, 7)}`,
+      });
+      return json({ success: true });
+    }
 
     // ------------------------------------------------------------ add_staff
     if (action === "add_staff") {
@@ -237,8 +447,8 @@ serve(async (req: Request): Promise<Response> => {
         .select("id, date, partner_id, substitute_id, rotation_plan_id, cover_location_id").eq("id", dayOffId).maybeSingle();
       if (!off || off.partner_id !== partner.id) return json({ error: "Cobertura não encontrada." }, 404);
       const { data: plan } = await db.from("rotation_plans").select("id, status, partner_changes").eq("id", off.rotation_plan_id).maybeSingle();
-      if (!plan || plan.status !== "partner_review") {
-        return json({ error: "Esta escala não está mais em análise. Fale com a empresa para mudar." }, 409);
+      if (!plan || !EDITABLE.includes(plan.status)) {
+        return json({ error: "Esta escala já foi aprovada. Fale com a empresa para mudar." }, 409);
       }
       // Folguista já está em outra cobertura no mesmo dia?
       if (employeeId) {
@@ -250,12 +460,10 @@ serve(async (req: Request): Promise<Response> => {
       const { error } = await db.from("day_offs").update({ substitute_id: employeeId }).eq("id", off.id);
       if (error) return json({ error: "Não foi possível salvar." }, 500);
       const { data: loc } = await db.from("locations").select("name").eq("id", off.cover_location_id).maybeSingle();
-      const changes = Array.isArray(plan.partner_changes) ? plan.partner_changes : [];
-      changes.push({
-        at: new Date().toISOString(), date: off.date, location: loc?.name ?? "",
+      await touchPlan(plan, {
+        date: off.date, location: loc?.name ?? "",
         from: staffName(off.substitute_id) ?? "sem nome", to: staffName(employeeId) ?? "sem nome",
       });
-      await db.from("rotation_plans").update({ partner_changes: changes }).eq("id", plan.id);
       return json({ success: true });
     }
 
@@ -275,34 +483,15 @@ serve(async (req: Request): Promise<Response> => {
         status: "partner_confirmed", partner_confirmed_at: new Date().toISOString(), partner_note: note,
       }).eq("id", plan.id);
 
-      // Avisa a empresa contratante (quem recebe alertas para todos os locais)
-      try {
-        const cfg = await resolveWhatsAppConfig(db);
-        const { data: recips } = await db.from("notification_recipients")
-          .select("whatsapp, scope_type, receives_alerts, is_location_admin").eq("company_id", plan.company_id);
-        const targets = (recips || []).filter((r: any) => r.scope_type === "all" && r.receives_alerts !== false && !r.is_location_admin);
-        const nChanges = (Array.isArray(plan.partner_changes) ? plan.partner_changes : []).length;
-        const changesText = nChanges ? `${nChanges} troca(s) de folguista` : "nenhuma";
-        const ml = monthLabel(plan.month);
-        const text = `✅ *Escala confirmada pela parceira*\n\n${partner.name} confirmou a escala de coberturas de ${ml}.\n` +
-          `Alterações: ${changesText}.${note ? `\nObservação: ${note}` : ""}\n\nAbra o PONTZAP em *Escala 5x2* para aprovar e publicar.`;
-        if (cfg) {
-          for (const t of targets) {
-            await sendNotification(db, cfg, t.whatsapp, text, {
-              template: "parceira_confirmou", params: [partner.name, ml, changesText], buttons: ["ack"],
-            });
-          }
-        }
-      } catch (e) {
-        console.error("partner confirm notify:", e);
-      }
+      const nChanges = (Array.isArray(plan.partner_changes) ? plan.partner_changes : []).length;
+      await notifyCompany(plan.month.slice(0, 7), "Escala confirmada pela parceira", nChanges ? `${nChanges} alteração(ões)` : "nenhuma", note);
       return json({ success: true });
     }
 
     // ------------------------------------------------------------ load
     const { data: comp } = await db.from("companies").select("name, phone").eq("id", partner.company_id).maybeSingle();
     const { data: offs } = await db.from("day_offs")
-      .select("id, date, substitute_id, rotation_plan_id, cover_location_id")
+      .select("id, date, employee_id, substitute_id, rotation_plan_id, cover_location_id")
       .eq("partner_id", partner.id)
       .gte("date", new Date(Date.now() - 40 * 86400000).toISOString().slice(0, 10))
       .order("date");
@@ -317,19 +506,33 @@ serve(async (req: Request): Promise<Response> => {
       ? await db.from("locations").select("id, name, cover_start_time, cover_end_time").in("id", locIds)
       : { data: [] as any[] };
     const locById = new Map((locs || []).map((l: any) => [l.id, l]));
+    const gIds = [...new Set((offs || []).map((o: any) => o.employee_id))];
+    const [{ data: gEmps }, { data: gFixed }] = gIds.length
+      ? await Promise.all([
+        db.from("employees").select("id, user_id").in("id", gIds),
+        db.from("fixed_schedules").select("employee_id, day_of_week, works").in("employee_id", gIds),
+      ])
+      : [{ data: [] as any[] }, { data: [] as any[] }];
+    const { data: gProfs } = (gEmps || []).length
+      ? await db.from("profiles").select("id, name").in("id", (gEmps || []).map((e: any) => e.user_id))
+      : { data: [] as any[] };
+    const gName = new Map((gEmps || []).map((e: any) => [e.id, (gProfs || []).find((p: any) => p.id === e.user_id)?.name || "Guardião"]));
+    const gOff = (id: string) => [...new Set((gFixed || []).filter((f: any) => f.employee_id === id && f.works === false).map((f: any) => Number(f.day_of_week)))];
 
     const out = (plans || []).sort((a: any, b: any) => b.month.localeCompare(a.month)).map((p: any) => ({
       id: p.id,
       month: p.month.slice(0, 7),
       month_label: monthLabel(p.month),
       status: p.status,
-      editable: p.status === "partner_review",
+      editable: EDITABLE.includes(p.status),
       partner_note: p.partner_note,
       slots: (offs || []).filter((o: any) => o.rotation_plan_id === p.id).map((o: any) => {
         const l: any = locById.get(o.cover_location_id) || {};
         return {
           id: o.id,
           date: o.date,
+          guardian: gName.get(o.employee_id) || "Guardião",
+          guardian_off: gOff(o.employee_id),
           location: l.name ?? "Condomínio",
           start: l.cover_start_time ? String(l.cover_start_time).slice(0, 5) : null,
           end: l.cover_end_time ? String(l.cover_end_time).slice(0, 5) : null,

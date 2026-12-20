@@ -115,7 +115,7 @@ export default function RotationSchedule() {
   const [editPick, setEditPick] = useState<string>('');
   // Gerar por período: a partir de qual semana e por quantas semanas
   const [genStart, setGenStart] = useState('');
-  const [genSpan, setGenSpan] = useState<'1' | '2' | 'all'>('all');
+  const [genSpan, setGenSpan] = useState<'1' | '2' | '3' | 'all'>('all');
   const [view, setView] = useState<'data' | 'guardiao'>('data');
 
   const weeks = useMemo(() => weeksOfMonth(month), [month]);
@@ -732,6 +732,7 @@ export default function RotationSchedule() {
                       <SelectContent>
                         <SelectItem value="1">1 semana</SelectItem>
                         <SelectItem value="2">15 dias (2 semanas)</SelectItem>
+                        <SelectItem value="3">3 semanas</SelectItem>
                         <SelectItem value="all">Até o fim do mês</SelectItem>
                       </SelectContent>
                     </Select>

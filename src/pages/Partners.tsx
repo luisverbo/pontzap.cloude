@@ -34,12 +34,14 @@ interface Partner extends PartnerRates {
   owner_can_add_staff: boolean;
   owner_sees_overtime: boolean;
   owner_sees_values: boolean;
+  covered_guardian_ids: string[] | null;
 }
 
 const EMPTY = {
   name: '', cnpj: '', contact_name: '', whatsapp: '', is_active: true,
   pay_mode: 'diaria' as 'diaria' | 'mensal', daily_rate: '', monthly_rate: '', overtime_hour_rate: '', holiday_rate: '',
   owner_employee_id: '', owner_can_add_staff: false, owner_sees_overtime: false, owner_sees_values: false,
+  covered_all: true, covered: [] as string[],
 };
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
   'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
@@ -111,6 +113,7 @@ export default function Partners() {
       overtime_hour_rate: show(p.overtime_hour_rate), holiday_rate: show(p.holiday_rate),
       owner_employee_id: p.owner_employee_id || '', owner_can_add_staff: !!p.owner_can_add_staff,
       owner_sees_overtime: !!p.owner_sees_overtime, owner_sees_values: !!p.owner_sees_values,
+      covered_all: !Array.isArray(p.covered_guardian_ids), covered: p.covered_guardian_ids || [],
     });
   };
 
@@ -125,6 +128,7 @@ export default function Partners() {
         overtime_hour_rate: num(form.overtime_hour_rate), holiday_rate: num(form.holiday_rate),
         owner_employee_id: form.owner_employee_id || null, owner_can_add_staff: form.owner_can_add_staff,
         owner_sees_overtime: form.owner_sees_overtime, owner_sees_values: form.owner_sees_values,
+        covered_guardian_ids: form.covered_all ? null : form.covered,
       };
       const taken = partners.find((x) => form.owner_employee_id && x.owner_employee_id === form.owner_employee_id
         && (editing === 'new' || x.id !== (editing as Partner)?.id));
@@ -445,6 +449,25 @@ export default function Partners() {
               <label className="flex items-center gap-2 text-sm">
                 <Checkbox checked={form.owner_can_add_staff} onCheckedChange={(v) => setForm({ ...form, owner_can_add_staff: !!v })} /> Pode cadastrar funcionários dele pelo app
               </label>
+            </div>
+            <div className="rounded-md border p-3 space-y-2">
+              <p className="text-sm font-medium">Guardiões que ela cobre quando ELA cria a escala</p>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox checked={form.covered_all} onCheckedChange={(v) => setForm({ ...form, covered_all: !!v })} /> Todos os guardiões fixos
+              </label>
+              {!form.covered_all && (
+                <div className="max-h-48 overflow-y-auto space-y-1 pl-1">
+                  {(employees || []).filter((e: any) => e.is_active && e.type !== 'substitute' && !e.partner_id).map((e: any) => (
+                    <label key={e.id} className="flex items-center gap-2 text-sm">
+                      <Checkbox checked={form.covered.includes(e.id)} onCheckedChange={(v) => setForm({
+                        ...form, covered: v ? [...form.covered, e.id] : form.covered.filter((x) => x !== e.id),
+                      })} />
+                      {e.profile?.name || 'Guardião'}
+                    </label>
+                  ))}
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">Ex.: tire quem é do Longbeach, se lá não entra na folga.</p>
             </div>
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={form.is_active} onCheckedChange={(v) => setForm({ ...form, is_active: !!v })} /> Empresa ativa

@@ -8,7 +8,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
-import { Loader2, Lock, CheckCircle2, CalendarRange, Clock, Download } from 'lucide-react';
+import { Loader2, Lock, CheckCircle2, CalendarRange, Clock, Download, Shuffle, Plus, Send } from 'lucide-react';
+import { solveRotation, weeksOfMonth } from '@/lib/rotationSolver';
 
 /**
  * Portal da empresa parceira — /parceiro/:token
@@ -16,7 +17,7 @@ import { Loader2, Lock, CheckCircle2, CalendarRange, Clock, Download } from 'luc
  * escala em análise, escolhe o folguista de cada dia e confirma.
  */
 
-interface Slot { id: string; date: string; location: string; start: string | null; end: string | null; employee_id: string | null; employee_name: string | null }
+interface Slot { id: string; date: string; guardian?: string; guardian_off?: number[]; location: string; start: string | null; end: string | null; employee_id: string | null; employee_name: string | null }
 interface Plan { id: string; month: string; month_label: string; status: string; editable: boolean; partner_note: string | null; slots: Slot[] }
 interface Perms { can_add_staff: boolean; sees_overtime: boolean; sees_values: boolean }
 interface Data { partner_name: string; company_name: string | null; company_phone: string | null; owner_mode?: boolean; perms?: Perms; staff: { id: string; name: string }[]; plans: Plan[] }
@@ -83,6 +84,20 @@ async function downloadPlanPdf(plan: Plan, partnerName: string, companyName: str
   doc.save(`escala-${plan.month}.pdf`);
 }
 
+interface CtxGuardian { id: string; name: string; location_id: string | null; location: string; off_weekdays: number[]; blocked: string[] }
+interface Draft { guardianId: string; date: string; employeeId: string | null }
+const addDaysIso = (d: string, n: number) => new Date(new Date(`${d}T12:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);
+const mondayIso = (d: string) => addDaysIso(d, -((new Date(`${d}T12:00:00Z`).getUTCDay() + 6) % 7));
+const weekOf = (d: string) => Array.from({ length: 7 }, (_, i) => addDaysIso(mondayIso(d), i));
+const nextMondayIso = () => {
+  const t = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+  return addDaysIso(t, (8 - new Date(`${t}T12:00:00Z`).getUTCDay()) % 7);
+};
+const nextMonths = () => {
+  const [y, m] = nextMondayIso().slice(0, 7).split('-').map(Number);
+  return Array.from({ length: 3 }, (_, i) => new Date(Date.UTC(y, m - 1 + i, 1)).toISOString().slice(0, 7));
+};
+
 const PIN_KEY = (t: string) => `pontzap-partner-pin-${t.slice(0, 12)}`;
 
 /** authMode: dono logado no app (sem link/PIN) — usado em /minha-parceira. */
@@ -144,6 +159,66 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
     if (r.error) { toast.error(r.error); return; }
     toast.success('Funcionário cadastrado. Ele já pode entrar no app com o e-mail e a senha.');
     setStaffForm({ name: '', email: '', phone: '', password: '' });
+    await load();
+  };
+
+  // ---------------- criar escala
+  const [builder, setBuilder] = useState(false);
+  const [bMonth, setBMonth] = useState(nextMonths()[0]);
+  const [bStart, setBStart] = useState('');
+  const [bSpan, setBSpan] = useState<'1' | '2' | '3' | 'all'>('1');
+  const [ctx, setCtx] = useState<{ guardians: CtxGuardian[]; plan: { id: string; status: string } | null } | null>(null);
+  const [draft, setDraft] = useState<Draft[] | null>(null);
+  const [bNote, setBNote] = useState('');
+  const bWeeks = weeksOfMonth(bMonth);
+  useEffect(() => {
+    const nm = nextMondayIso();
+    const w = bWeeks.find((x) => x.dates[0] >= nm) || bWeeks[0];
+    setBStart(w?.dates[0] ?? '');
+    setDraft(null);
+  }, [bMonth]); // eslint-disable-line react-hooks/exhaustive-deps
+  const chosenWeeks = (() => {
+    const i = bWeeks.findIndex((w) => w.dates[0] === bStart);
+    if (i < 0) return [];
+    return bSpan === 'all' ? bWeeks.slice(i) : bWeeks.slice(i, i + Number(bSpan));
+  })();
+
+  const generate = async () => {
+    if (!chosenWeeks.length) return;
+    setSaving('gen');
+    const r = await call({ action: 'plan_context', month: bMonth });
+    setSaving(null);
+    if (r.error) { toast.error(r.error); return; }
+    if (r.plan?.status === 'published') { toast.error('A escala deste mês já foi aprovada. Para mudar, fale com a empresa.'); return; }
+    const guardians: CtxGuardian[] = r.guardians || [];
+    if (!guardians.length) { toast.error('Nenhum guardião liberado para a sua empresa cobrir. Fale com a empresa.'); return; }
+    setCtx({ guardians, plan: r.plan });
+    const staffN = Math.max(1, (data?.staff || []).length);
+    const res = solveRotation(bMonth,
+      guardians.map((g) => ({ id: g.id, name: g.name, locationId: g.location_id, offWeekdays: g.off_weekdays, blockedDates: g.blocked })),
+      [{ id: 'empresa', name: data?.partner_name || 'Empresa', daysPerWeek: 7, offWeekdays: [], perDay: Math.max(staffN, guardians.length), company: true }]);
+    const period = new Set(chosenWeeks.flatMap((w) => w.dates));
+    setDraft(res.assignments.filter((a) => period.has(a.date))
+      .map((a) => ({ guardianId: a.guardianId, date: a.date, employeeId: null }))
+      .sort((a, b) => a.date.localeCompare(b.date)));
+  };
+
+  const submitDraft = async () => {
+    if (!draft) return;
+    setSaving('submit');
+    const r = await call({ action: 'submit_plan', month: bMonth, weekStarts: chosenWeeks.map((w) => w.dates[0]), assignments: draft, note: bNote });
+    setSaving(null);
+    if (r.error) { toast.error(r.error); return; }
+    toast.success('Escala enviada para a empresa aprovar.');
+    setBuilder(false); setDraft(null); setBNote('');
+    await load();
+  };
+
+  const move = async (slot: Slot, newDate: string) => {
+    setSaving(slot.id);
+    const r = await call({ action: 'move', dayOffId: slot.id, newDate });
+    setSaving(null);
+    if (r.error) { toast.error(r.error); return; }
     await load();
   };
 
@@ -300,7 +375,94 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
           </div>
         )}
 
-        {tab === 'escala' && data.plans.length === 0 && (
+        {tab === 'escala' && !builder && (
+          <Button variant="outline" className="w-full" onClick={() => setBuilder(true)}>
+            <Plus className="h-4 w-4 mr-2" />Criar escala (1, 2, 3 semanas ou o mês)
+          </Button>
+        )}
+
+        {tab === 'escala' && builder && (
+          <Card className="border-primary/40">
+            <CardContent className="p-4 space-y-3">
+              <p className="font-semibold">Criar escala</p>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <Select value={bMonth} onValueChange={setBMonth}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>{nextMonths().map((m) => <SelectItem key={m} value={m} className="capitalize">{MONTHS[Number(m.slice(5)) - 1]} de {m.slice(0, 4)}</SelectItem>)}</SelectContent>
+                </Select>
+                <Select value={bStart} onValueChange={(v) => { setBStart(v); setDraft(null); }}>
+                  <SelectTrigger><SelectValue placeholder="A partir da semana" /></SelectTrigger>
+                  <SelectContent>{bWeeks.map((w) => <SelectItem key={w.dates[0]} value={w.dates[0]}>Semana {w.dates[0].slice(8, 10)}/{w.dates[0].slice(5, 7)} a {w.dates[6].slice(8, 10)}/{w.dates[6].slice(5, 7)}</SelectItem>)}</SelectContent>
+                </Select>
+                <Select value={bSpan} onValueChange={(v) => { setBSpan(v as any); setDraft(null); }}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="1">1 semana</SelectItem>
+                    <SelectItem value="2">2 semanas</SelectItem>
+                    <SelectItem value="3">3 semanas</SelectItem>
+                    <SelectItem value="all">Até o fim do mês</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex gap-2">
+                <Button onClick={generate} disabled={saving === 'gen' || !chosenWeeks.length}>
+                  {saving === 'gen' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Shuffle className="h-4 w-4 mr-2" />}
+                  {draft ? 'Gerar de novo' : 'Gerar'}
+                </Button>
+                <Button variant="ghost" onClick={() => { setBuilder(false); setDraft(null); }}>Cancelar</Button>
+              </div>
+              {draft && ctx && (
+                <div className="space-y-3">
+                  {chosenWeeks.map((w) => {
+                    const rows = draft.map((d, i) => ({ d, i })).filter(({ d }) => w.dates.includes(d.date))
+                      .sort((a, b) => a.d.date.localeCompare(b.d.date));
+                    return (
+                      <div key={w.dates[0]}>
+                        <p className="text-xs font-semibold uppercase text-muted-foreground mb-1">Semana {w.dates[0].slice(8, 10)}/{w.dates[0].slice(5, 7)} a {w.dates[6].slice(8, 10)}/{w.dates[6].slice(5, 7)}</p>
+                        <div className="divide-y rounded-md border">
+                          {rows.length === 0 && <p className="p-2.5 text-xs text-muted-foreground">Sem folgas nesta semana.</p>}
+                          {rows.map(({ d, i }) => {
+                            const g = ctx.guardians.find((x) => x.id === d.guardianId)!;
+                            const opts = w.dates.filter((x) => !g.off_weekdays.includes(new Date(`${x}T12:00:00Z`).getUTCDay()) && !g.blocked.includes(x));
+                            return (
+                              <div key={`${d.guardianId}|${w.dates[0]}`} className="flex flex-wrap items-center gap-2 p-2.5">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-sm font-medium">{g.location}</p>
+                                  <p className="text-xs text-muted-foreground">folga de {g.name}</p>
+                                </div>
+                                <Select value={d.date} onValueChange={(v) => setDraft(draft.map((x, j) => (j === i ? { ...x, date: v } : x)))}>
+                                  <SelectTrigger className="w-32 h-9"><SelectValue /></SelectTrigger>
+                                  <SelectContent>{opts.map((x) => <SelectItem key={x} value={x}>{dayLabel(x)}</SelectItem>)}</SelectContent>
+                                </Select>
+                                <Select value={d.employeeId || 'none'} onValueChange={(v) => setDraft(draft.map((x, j) => (j === i ? { ...x, employeeId: v === 'none' ? null : v } : x)))}>
+                                  <SelectTrigger className="w-40 h-9"><SelectValue /></SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="none">Funcionário…</SelectItem>
+                                    {data.staff.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <Textarea placeholder="Observação para a empresa (opcional)" value={bNote} onChange={(e) => setBNote(e.target.value)} rows={2} />
+                  <Button className="w-full" onClick={submitDraft} disabled={saving === 'submit'}>
+                    {saving === 'submit' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Send className="h-4 w-4 mr-2" />}
+                    Enviar para a empresa aprovar
+                  </Button>
+                  <p className="text-xs text-muted-foreground text-center">
+                    {ctx.plan ? 'Já existe escala neste mês: só as suas folgas destas semanas são trocadas.' : 'A empresa recebe e aprova (ou devolve com mudanças).'}
+                  </p>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {tab === 'escala' && data.plans.length === 0 && !builder && (
           <Card><CardContent className="p-6 text-sm text-muted-foreground text-center">
             Nenhuma escala enviada para a sua empresa ainda. Quando chegar, você recebe aviso no WhatsApp.
           </CardContent></Card>
@@ -319,15 +481,25 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {plan.slots.length} dia(s) de cobertura{missing ? ` · ${missing} sem folguista` : ''}.
-                  {plan.editable ? ' Escolha quem vai em cada dia e confirme no final.' : ''}
+                  {plan.editable ? ' Você pode trocar o dia e o funcionário de cada folga e confirmar no final.' : ''}
                 </p>
                 <div className="divide-y rounded-md border">
                   {plan.slots.map((s) => (
                     <div key={s.id} className={`flex flex-wrap items-center gap-2 p-2.5 ${!s.employee_id ? 'bg-amber-50/60 dark:bg-amber-950/20' : ''}`}>
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium">{dayLabel(s.date)} · {s.location}</p>
+                        {s.guardian && <p className="text-xs text-muted-foreground">folga de {s.guardian}</p>}
                         {s.start && s.end && <p className="text-xs text-muted-foreground flex items-center gap-1"><Clock className="h-3 w-3" />{s.start} às {s.end}</p>}
                       </div>
+                      {plan.editable && (
+                        <Select value={s.date} onValueChange={(v) => move(s, v)} disabled={saving === s.id}>
+                          <SelectTrigger className="w-32 h-9"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            {weekOf(s.date).filter((x) => x === s.date || !(s.guardian_off || []).includes(new Date(`${x}T12:00:00Z`).getUTCDay()))
+                              .map((x) => <SelectItem key={x} value={x}>{dayLabel(x)}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      )}
                       {plan.editable ? (
                         <Select value={s.employee_id || 'none'} onValueChange={(v) => assign(s, v === 'none' ? null : v)} disabled={saving === s.id}>
                           <SelectTrigger className="w-48 h-9"><SelectValue /></SelectTrigger>
@@ -342,7 +514,7 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                     </div>
                   ))}
                 </div>
-                {plan.editable && (
+                {plan.status === 'partner_review' && (
                   <div className="space-y-2">
                     <Textarea placeholder="Observação para a empresa (opcional)" value={notes[plan.id] || ''}
                       onChange={(e) => setNotes({ ...notes, [plan.id]: e.target.value })} rows={2} />
@@ -363,7 +535,8 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                 )}
                 {plan.status === 'partner_confirmed' && (
                   <p className="text-xs text-muted-foreground text-center">
-                    Se a empresa mudar algo, a escala volta para você conferir de novo. O PDF fica disponível depois da aprovação.
+                    Enviada para a empresa aprovar. Se você mudar algo agora, ela volta para você confirmar de novo.
+                    O PDF fica disponível depois da aprovação.
                   </p>
                 )}
               </CardContent>
