@@ -86,6 +86,19 @@ function WeekdayChips({ value, onChange }: { value: number[]; onChange: (v: numb
   );
 }
 
+function Step({ n, title, children, right }: { n: number; title: string; children?: React.ReactNode; right?: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-3">
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground text-sm font-bold">{n}</span>
+      <div className="min-w-0 flex-1">
+        <p className="font-semibold leading-tight">{title}</p>
+        {children && <p className="text-xs text-muted-foreground">{children}</p>}
+      </div>
+      {right}
+    </div>
+  );
+}
+
 export default function RotationSchedule() {
   const { employees, loading: employeesLoading } = useEmployees();
   const { locations } = useLocations();
@@ -117,6 +130,8 @@ export default function RotationSchedule() {
   const [genStart, setGenStart] = useState('');
   const [genSpan, setGenSpan] = useState<'1' | '2' | '3' | 'all'>('all');
   const [view, setView] = useState<'data' | 'guardiao'>('data');
+  const [configOpen, setConfigOpen] = useState(true);
+  const [showAllFloaters, setShowAllFloaters] = useState(false);
 
   const weeks = useMemo(() => weeksOfMonth(month), [month]);
   // Semana inicial padrão: a próxima segunda, se cair neste mês; senão a primeira.
@@ -264,6 +279,7 @@ export default function RotationSchedule() {
         setPartnerPick({});
       }
       setDirty(false);
+      setConfigOpen(!existing);
     } catch (e) {
       console.error('Erro ao carregar a escala:', e);
       toast.error('Erro ao carregar a escala do mês.');
@@ -571,18 +587,24 @@ export default function RotationSchedule() {
               </Card>
             )}
 
-            <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardContent className="p-4 space-y-3">
+                <Step n={1} title="Quem participa"
+                  right={<Button variant="ghost" size="sm" onClick={() => setConfigOpen(!configOpen)}>{configOpen ? 'Fechar' : 'Ajustar'}</Button>}>
+                  {guardianInputs.length} guardião(ões) · cobrem: {floaterInputs.map((f) => f.name.split(' ').slice(0, 3).join(' ')).join(', ') || 'ninguém marcado'}
+                </Step>
+                {configOpen && (
+                  <div className="grid gap-4 lg:grid-cols-2 pt-1">
               {/* Guardiões */}
               <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="text-base flex items-center gap-2"><Users className="h-4 w-4 text-primary" /> Guardiões</CardTitle>
-                  <p className="text-xs text-muted-foreground">Marque quem ganha a folga extra e confira a folga fixa de cada um.</p>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm flex items-center gap-2"><Users className="h-4 w-4 text-primary" /> Guardiões que ganham folga extra</CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-2">
-                  {guardians.length === 0 && <p className="text-sm text-muted-foreground">Nenhum funcionário fixo ativo.</p>}
-                  {guardians.map((g, i) => (
-                    <div key={g.employee_id} className="rounded-lg border border-border/60 p-3 space-y-2">
-                      <div className="flex items-center gap-2">
+                <CardContent className="p-0">
+                  {guardians.length === 0 && <p className="text-sm text-muted-foreground p-4">Nenhum funcionário fixo ativo.</p>}
+                  <div className="divide-y">
+                    {guardians.map((g, i) => (
+                      <div key={g.employee_id} className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 ${g.selected ? '' : 'opacity-60'}`}>
                         <Checkbox
                           checked={g.selected}
                           onCheckedChange={(v) => {
@@ -590,35 +612,34 @@ export default function RotationSchedule() {
                             setDirty(true);
                           }}
                         />
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium truncate">{nameOf(g.employee_id)}</p>
                           <p className="text-xs text-muted-foreground truncate">{locationName(primaryLocationOf(g.employee_id))}</p>
                         </div>
+                        {g.selected && (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] text-muted-foreground">folga fixa</span>
+                            <WeekdayChips
+                              value={g.off_weekdays}
+                              onChange={(v) => { setGuardians(guardians.map((x, j) => (j === i ? { ...x, off_weekdays: v } : x))); setDirty(true); }}
+                            />
+                          </div>
+                        )}
                       </div>
-                      {g.selected && (
-                        <div className="flex items-center gap-2 flex-wrap pl-6">
-                          <span className="text-xs text-muted-foreground">Folga fixa:</span>
-                          <WeekdayChips
-                            value={g.off_weekdays}
-                            onChange={(v) => { setGuardians(guardians.map((x, j) => (j === i ? { ...x, off_weekdays: v } : x))); setDirty(true); }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </CardContent>
               </Card>
 
               {/* Folguistas */}
               <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="text-base flex items-center gap-2"><UserCheck className="h-4 w-4 text-primary" /> Folguistas</CardTitle>
-                  <p className="text-xs text-muted-foreground">
-                    Quem cobre as folgas. Defina quantos dias por semana cada um trabalha e a folga fixa dele.
-                  </p>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm flex items-center gap-2"><UserCheck className="h-4 w-4 text-primary" /> Quem cobre as folgas</CardTitle>
+                  <p className="text-xs text-muted-foreground">Empresa parceira ou folguista seu. Marque quem entra nesta escala.</p>
                 </CardHeader>
                 <CardContent className="space-y-2">
-                  {floaters.map((f, i) => (
+                  {floaters.map((f, i) => (!showAllFloaters && !f.selected
+                    && employees.find((e) => e.id === f.employee_id)?.type !== 'substitute') ? null : (
                     <div key={f.employee_id} className="rounded-lg border border-border/60 p-3 space-y-2">
                       <div className="flex items-center gap-2">
                         <Checkbox
@@ -701,16 +722,24 @@ export default function RotationSchedule() {
                       </div>
                     );
                   })}
+                  {floaters.some((f) => !f.selected && employees.find((e) => e.id === f.employee_id)?.type !== 'substitute') && (
+                    <button type="button" className="text-xs text-primary underline" onClick={() => setShowAllFloaters(!showAllFloaters)}>
+                      {showAllFloaters ? 'Esconder os outros funcionários' : 'Usar outro funcionário como folguista'}
+                    </button>
+                  )}
                   <p className={`text-xs pt-1 ${capacity < guardianInputs.length ? 'text-destructive' : 'text-muted-foreground'}`}>
                     Cobertura por semana: {capacity} dia(s) para {guardianInputs.length} folga(s) extra(s).
                   </p>
                 </CardContent>
               </Card>
-            </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
 
             <Card>
               <CardContent className="p-4 space-y-3">
-                <p className="font-medium text-sm">Gerar folgas</p>
+                <Step n={2} title="Gerar folgas">Escolha a semana de início e por quanto tempo. Só esse período é gerado.</Step>
                 <div className="flex flex-wrap items-end gap-3">
                   <div className="space-y-1">
                     <Label className="text-xs text-muted-foreground">A partir da semana de</Label>
@@ -781,6 +810,8 @@ export default function RotationSchedule() {
 
             {assignments.length > 0 && (
               <>
+                <div className="pt-2"><Step n={3} title="Conferir a escala">Toque numa folga para trocar o dia, quem cobre, ou trocar com outro guardião.</Step></div>
+
                 {/* Resumo */}
                 {(() => {
                   const usedWeeks = weeks.filter((w) => assignments.some((a) => w.dates.includes(a.date)));
@@ -959,7 +990,8 @@ export default function RotationSchedule() {
                   </CardContent>
                 </Card>
 
-                <div className="flex flex-wrap gap-2 justify-end">
+                <div className="sticky bottom-0 z-10 -mx-4 px-4 py-3 bg-background/95 backdrop-blur border-t flex flex-wrap items-center gap-2 justify-end">
+                  <span className="mr-auto"><Step n={4} title="Salvar e enviar" /></span>
                   <Button variant="outline" onClick={() => save(false)} disabled={saving || problems.length > 0}>
                     {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
                     Salvar rascunho
