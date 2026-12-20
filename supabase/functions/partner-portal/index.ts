@@ -144,10 +144,13 @@ serve(async (req: Request): Promise<Response> => {
       if (Array.isArray(only)) list = list.filter((e: any) => only.includes(e.id));
       const ids = list.map((e: any) => e.id);
       if (!ids.length) return [];
-      const [{ data: profs }, { data: fixed }, { data: offs }] = await Promise.all([
+      // domingos de folga dos últimos 2 meses (rodízio de domingos)
+      const histFrom = (() => { const d = new Date(`${from}T12:00:00Z`); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - 2); return d.toISOString().slice(0, 10); })();
+      const [{ data: profs }, { data: fixed }, { data: offs }, { data: hist }] = await Promise.all([
         db.from("profiles").select("id, name").in("id", list.map((e: any) => e.user_id)),
         db.from("fixed_schedules").select("employee_id, day_of_week, works").in("employee_id", ids),
         db.from("day_offs").select("employee_id, date, partner_id, rotation_plan_id").in("employee_id", ids).gte("date", from).lte("date", to),
+        db.from("day_offs").select("employee_id, date").in("employee_id", ids).gte("date", histFrom).lte("date", to),
       ]);
       const locIds = [...new Set(list.map((e: any) => (e.employee_locations?.find((l: any) => l.is_primary) || e.employee_locations?.[0])?.location_id).filter(Boolean))];
       const { data: locs } = locIds.length ? await db.from("locations").select("id, name").in("id", locIds) : { data: [] as any[] };
@@ -164,6 +167,7 @@ serve(async (req: Request): Promise<Response> => {
           off_weekdays: off.length ? off : [1],
           // folgas que NÃO são desta parceira (ficam bloqueadas)
           blocked: (offs || []).filter((o: any) => o.employee_id === e.id && o.partner_id !== partner.id).map((o: any) => o.date),
+          sundays: (hist || []).filter((o: any) => o.employee_id === e.id && dowOf(o.date) === 0).map((o: any) => o.date).sort(),
         };
       }).sort((a: any, b: any) => a.name.localeCompare(b.name));
     };

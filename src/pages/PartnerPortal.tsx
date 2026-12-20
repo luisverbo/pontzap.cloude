@@ -84,7 +84,7 @@ async function downloadPlanPdf(plan: Plan, partnerName: string, companyName: str
   doc.save(`escala-${plan.month}.pdf`);
 }
 
-interface CtxGuardian { id: string; name: string; location_id: string | null; location: string; off_weekdays: number[]; blocked: string[] }
+interface CtxGuardian { id: string; name: string; location_id: string | null; location: string; off_weekdays: number[]; blocked: string[]; sundays?: string[] }
 interface Draft { guardianId: string; date: string; employeeId: string | null }
 const addDaysIso = (d: string, n: number) => new Date(new Date(`${d}T12:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);
 const mondayIso = (d: string) => addDaysIso(d, -((new Date(`${d}T12:00:00Z`).getUTCDay() + 6) % 7));
@@ -194,10 +194,22 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
     if (!guardians.length) { toast.error('Nenhum guardião liberado para a sua empresa cobrir. Fale com a empresa.'); return; }
     setCtx({ guardians, plan: r.plan });
     const staffN = Math.max(1, (data?.staff || []).length);
-    const res = solveRotation(bMonth,
-      guardians.map((g) => ({ id: g.id, name: g.name, locationId: g.location_id, offWeekdays: g.off_weekdays, blockedDates: g.blocked })),
-      [{ id: 'empresa', name: data?.partner_name || 'Empresa', daysPerWeek: 7, offWeekdays: [], perDay: Math.max(staffN, guardians.length), company: true }]);
     const period = new Set(chosenWeeks.flatMap((w) => w.dates));
+    const [yy, mm] = bMonth.split('-').map(Number);
+    const lastM = new Date(Date.UTC(yy, mm - 2, 1)).toISOString().slice(0, 7);
+    const prevM = new Date(Date.UTC(yy, mm - 3, 1)).toISOString().slice(0, 7);
+    const res = solveRotation(bMonth,
+      guardians.map((g) => {
+        const sun = g.sundays || [];
+        const last = sun.filter((d) => d.startsWith(lastM)).length;
+        const prev = sun.filter((d) => d.startsWith(prevM)).length;
+        return {
+          id: g.id, name: g.name, locationId: g.location_id, offWeekdays: g.off_weekdays, blockedDates: g.blocked,
+          sundaysUsed: sun.filter((d) => d.startsWith(bMonth) && !period.has(d)),
+          sundayPriority: last ? 2 * last + prev : 0,
+        };
+      }),
+      [{ id: 'empresa', name: data?.partner_name || 'Empresa', daysPerWeek: 7, offWeekdays: [], perDay: Math.max(staffN, guardians.length), company: true }]);
     setDraft(res.assignments.filter((a) => period.has(a.date))
       .map((a) => ({ guardianId: a.guardianId, date: a.date, employeeId: null }))
       .sort((a, b) => a.date.localeCompare(b.date)));
@@ -429,6 +441,16 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                                 <div className="min-w-0 flex-1">
                                   <p className="text-sm font-medium">{g.location}</p>
                                   <p className="text-xs text-muted-foreground">folga de {g.name}</p>
+                                  {(() => {
+                                    if (new Date(`${d.date}T12:00:00Z`).getUTCDay() !== 0) return null;
+                                    const others = [
+                                      ...(g.sundays || []).filter((x) => x.startsWith(d.date.slice(0, 7)) && !chosenWeeks.some((cw) => cw.dates.includes(x))),
+                                      ...draft.filter((x, j) => j !== i && x.guardianId === g.id && new Date(`${x.date}T12:00:00Z`).getUTCDay() === 0 && x.date.startsWith(d.date.slice(0, 7))).map((x) => x.date),
+                                    ];
+                                    return others.length
+                                      ? <p className="text-xs font-medium text-red-700 dark:text-red-300">⚠️ Já folgou domingo {others.map((x) => `${x.slice(8, 10)}/${x.slice(5, 7)}`).join(', ')} neste mês — a empresa vai ver este aviso.</p>
+                                      : null;
+                                  })()}
                                 </div>
                                 <Select value={d.date} onValueChange={(v) => setDraft(draft.map((x, j) => (j === i ? { ...x, date: v } : x)))}>
                                   <SelectTrigger className="w-32 h-9"><SelectValue /></SelectTrigger>

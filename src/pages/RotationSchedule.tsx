@@ -131,6 +131,9 @@ export default function RotationSchedule() {
   const [genSpan, setGenSpan] = useState<'1' | '2' | '3' | 'all'>('all');
   const [view, setView] = useState<'data' | 'guardiao'>('data');
   const [configOpen, setConfigOpen] = useState(true);
+  // Rodízio de domingos
+  const [sundaySlots, setSundaySlots] = useState(1);
+  const [sundayHist, setSundayHist] = useState<Record<string, { last: string[]; prev: string[]; other: string[] }>>({});
   const [swapsSuspended, setSwapsSuspended] = useState(false);
   const [swapRequests, setSwapRequests] = useState<{ id: string; created_at: string; status: string; requester: string; requester_date: string; desired_date: string | null; acceptor: string | null; acceptor_date: string | null }[]>([]);
   const [showAllFloaters, setShowAllFloaters] = useState(false);
@@ -254,6 +257,27 @@ export default function RotationSchedule() {
       }
       setPreviousWeekday(prevMap);
 
+      // Domingos de folga extra: mês passado, o anterior e outras escalas deste mês.
+      {
+        const [yy, mm] = month.split('-').map(Number);
+        const m1 = new Date(Date.UTC(yy, mm - 2, 1)).toISOString().slice(0, 7);
+        const m2 = new Date(Date.UTC(yy, mm - 3, 1)).toISOString().slice(0, 7);
+        const lastDate = weeks[weeks.length - 1]?.dates[6] ?? `${month}-28`;
+        const { data: sun } = ids.length
+          ? await supabase.from('day_offs' as any).select('employee_id, date, rotation_plan_id')
+            .in('employee_id', ids).gte('date', `${m2}-01`).lte('date', lastDate)
+          : { data: [] as any[] };
+        const hist: Record<string, { last: string[]; prev: string[]; other: string[] }> = {};
+        (sun || []).filter((o: any) => new Date(`${o.date}T12:00:00Z`).getUTCDay() === 0).forEach((o: any) => {
+          const h = (hist[o.employee_id] ||= { last: [], prev: [], other: [] });
+          if (o.date.startsWith(m1)) h.last.push(o.date);
+          else if (o.date.startsWith(m2)) h.prev.push(o.date);
+          else if (o.date.startsWith(month) && o.rotation_plan_id !== (existing as any)?.id) h.other.push(o.date);
+        });
+        setSundayHist(hist);
+        setSundaySlots(Number((cfg as any).sunday_slots ?? 1));
+      }
+
       if (existing) {
         const ex = existing as any;
         setPlan({
@@ -315,7 +339,12 @@ export default function RotationSchedule() {
     locationId: primaryLocationOf(g.employee_id),
     offWeekdays: g.off_weekdays,
     blockedDates: blockedByEmployee[g.employee_id] ?? [],
-  })), [guardians, nameOf, primaryLocationOf, blockedByEmployee]);
+    sundaysUsed: sundayHist[g.employee_id]?.other ?? [],
+    // 0 = não folgou domingo no mês passado (prioridade no rodízio)
+    sundayPriority: (sundayHist[g.employee_id]?.last.length ?? 0) > 0
+      ? 2 * (sundayHist[g.employee_id]?.last.length ?? 0) + (sundayHist[g.employee_id]?.prev.length ?? 0)
+      : 0,
+  })), [guardians, nameOf, primaryLocationOf, blockedByEmployee, sundayHist]);
 
   const floaterInputs: FloaterInput[] = useMemo(() => [
     ...floaters.filter((f) => f.selected).map((f) => ({
@@ -345,8 +374,8 @@ export default function RotationSchedule() {
   const hasPartnerSlots = assignments.some((a) => isPartnerSlot(a.floaterId));
 
   const allProblems = useMemo(
-    () => validateRotation(weeks, assignments, guardianInputs, floaterInputs),
-    [weeks, assignments, guardianInputs, floaterInputs],
+    () => validateRotation(weeks, assignments, guardianInputs, floaterInputs, { sundaySlots }),
+    [weeks, assignments, guardianInputs, floaterInputs, sundaySlots],
   );
   // Só os problemas de verdade travam o salvar; "Atenção:" é só um aviso.
   const problems = useMemo(() => allProblems.filter((p) => !p.startsWith(SOFT)), [allProblems]);
@@ -366,7 +395,12 @@ export default function RotationSchedule() {
       toast.error(`${nameOf(overlap[0].employee_id)} está marcado como guardião e folguista ao mesmo tempo.`);
       return;
     }
-    const r = solveRotation(month, guardianInputs, floaterInputs, { previousWeekday });
+    // Domingos que já ficam (semanas fora do período) contam no "1 por mês".
+    const keptSundays = (id: string) => assignments
+      .filter((a) => a.guardianId === id && !target.has(a.date) && weekdayOf(a.date) === 0 && a.date.startsWith(month))
+      .map((a) => a.date);
+    const inputs = guardianInputs.map((gi) => ({ ...gi, sundaysUsed: [...(gi.sundaysUsed ?? []), ...keptSundays(gi.id)] }));
+    const r = solveRotation(month, inputs, floaterInputs, { previousWeekday, sundaySlots });
     // Só o período escolhido é trocado; o resto do mês fica como estava.
     const kept = assignments.filter((a) => !target.has(a.date));
     const fresh = r.assignments.filter((a) => target.has(a.date));
@@ -440,6 +474,7 @@ export default function RotationSchedule() {
         guardians: guardians.filter((g) => g.selected).map(({ employee_id, off_weekdays }) => ({ employee_id, off_weekdays })),
         floaters: floaters.filter((f) => f.selected)
           .map(({ employee_id, days_per_week, off_weekdays, double_shift }) => ({ employee_id, days_per_week, off_weekdays, double_shift: !!double_shift })),
+        sunday_slots: sundaySlots,
         partners: partnerCfgs.filter((p) => p.selected)
           .map(({ partner_id, days_per_week, per_day, off_weekdays }) => ({ partner_id, days_per_week, per_day, off_weekdays })),
       };
@@ -512,6 +547,25 @@ export default function RotationSchedule() {
       await loadMonth();
     } catch (e: any) {
       toast.error(`Erro ao salvar: ${e?.message || 'desconhecido'}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** Apaga a escala do mês inteira (até aprovada), sem avisar ninguém. */
+  const deletePlan = async () => {
+    if (!plan) return;
+    const label = `${MONTH_NAMES[Number(month.slice(5)) - 1]} de ${month.slice(0, 4)}`;
+    if (!window.confirm(`Apagar a escala de ${label}?\n\nTodas as folgas extras dela somem do app de todos (guardiões, folguistas e parceira). Ninguém recebe mensagem. Depois você pode gerar de novo.`)) return;
+    if (window.prompt('Para confirmar, digite APAGAR') !== 'APAGAR') { toast.info('Nada foi apagado.'); return; }
+    setSaving(true);
+    try {
+      const { error } = await supabase.from('rotation_plans' as any).delete().eq('id', plan.id);
+      if (error) throw error;
+      toast.success(`Escala de ${label} apagada. Pode gerar de novo.`);
+      await loadMonth();
+    } catch (e: any) {
+      toast.error(`Erro ao apagar: ${e?.message || 'desconhecido'}`);
     } finally {
       setSaving(false);
     }
@@ -766,6 +820,12 @@ export default function RotationSchedule() {
             <Card>
               <CardContent className="p-4 space-y-3">
                 <Step n={2} title="Gerar folgas">Escolha a semana de início e por quanto tempo. Só esse período é gerado.</Step>
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <Label className="text-xs text-muted-foreground">Guardiões de folga no mesmo domingo:</Label>
+                  <Input type="number" min={0} max={10} value={sundaySlots} className="w-20 h-8"
+                    onChange={(e) => { setSundaySlots(Math.min(10, Math.max(0, parseInt(e.target.value || '0', 10)))); setDirty(true); }} />
+                  <span className="text-xs text-muted-foreground">Rodízio: quem não folgou domingo no mês passado tem prioridade; no máximo 1 domingo por mês para cada um.</span>
+                </div>
                 <div className="flex flex-wrap items-end gap-3">
                   <div className="space-y-1">
                     <Label className="text-xs text-muted-foreground">A partir da semana de</Label>
@@ -860,6 +920,43 @@ export default function RotationSchedule() {
                     </div>
                   );
                 })()}
+
+                {/* Rodízio de domingos */}
+                <Card>
+                  <CardContent className="p-4 space-y-2">
+                    <p className="font-semibold text-sm">Rodízio de domingos</p>
+                    <div className="overflow-x-auto rounded-md border">
+                      <table className="w-full text-sm min-w-[520px]">
+                        <thead><tr className="text-left text-xs text-muted-foreground bg-muted/50">
+                          <th className="py-1.5 px-3 font-medium">Guardião</th>
+                          <th className="py-1.5 px-3 font-medium">Mês passado</th>
+                          <th className="py-1.5 px-3 font-medium">Este mês</th>
+                          <th className="py-1.5 px-3 font-medium">Situação</th>
+                        </tr></thead>
+                        <tbody>
+                          {guardianInputs.map((gi) => {
+                            const h = sundayHist[gi.id] || { last: [], prev: [], other: [] };
+                            const now = [...h.other, ...assignments.filter((a) => a.guardianId === gi.id && weekdayOf(a.date) === 0 && a.date.startsWith(month)).map((a) => a.date)].sort();
+                            const prio = gi.sundayPriority === 0;
+                            return (
+                              <tr key={gi.id} className="border-t">
+                                <td className="py-1.5 px-3">{gi.name}</td>
+                                <td className="py-1.5 px-3">{h.last.length ? h.last.map(dm).join(', ') : '—'}</td>
+                                <td className="py-1.5 px-3">{now.length ? now.map(dm).join(', ') : '—'}</td>
+                                <td className="py-1.5 px-3">
+                                  {now.length > 1 ? <span className="text-red-700 dark:text-red-300 font-medium">2 domingos no mês — confira</span>
+                                    : prio && !now.length ? <span className="text-amber-700 dark:text-amber-300 font-medium">Prioridade — ainda sem domingo</span>
+                                      : prio ? <span className="text-emerald-700 dark:text-emerald-300">Prioridade atendida</span>
+                                        : now.length ? 'Ganhou vaga que sobrou' : 'Folgou mês passado'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </CardContent>
+                </Card>
 
                 {/* Escala */}
                 <Card>
@@ -1018,6 +1115,11 @@ export default function RotationSchedule() {
 
                 <div className="sticky bottom-0 z-10 -mx-4 px-4 py-3 bg-background/95 backdrop-blur border-t flex flex-wrap items-center gap-2 justify-end">
                   <span className="mr-auto"><Step n={4} title="Salvar e enviar" /></span>
+                  {plan && (
+                    <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={deletePlan} disabled={saving}>
+                      Apagar esta escala
+                    </Button>
+                  )}
                   <Button variant="outline" onClick={() => save(false)} disabled={saving || problems.length > 0}>
                     {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
                     Salvar rascunho
