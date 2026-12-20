@@ -131,6 +131,7 @@ export default function RotationSchedule() {
   const [genSpan, setGenSpan] = useState<'1' | '2' | '3' | 'all'>('all');
   const [view, setView] = useState<'data' | 'guardiao'>('data');
   const [configOpen, setConfigOpen] = useState(true);
+  const [resultTab, setResultTab] = useState<'escala' | 'cobre' | 'domingos' | 'trocas'>('escala');
   // Rodízio de domingos
   const [sundaySlots, setSundaySlots] = useState(1);
   const [sundayHist, setSundayHist] = useState<Record<string, { last: string[]; prev: string[]; other: string[] }>>({});
@@ -896,81 +897,41 @@ export default function RotationSchedule() {
 
             {assignments.length > 0 && (
               <>
-                <div className="pt-2"><Step n={3} title="Conferir a escala">Toque numa folga para trocar o dia, quem cobre, ou trocar com outro guardião.</Step></div>
+                <div className="pt-2"><Step n={3} title="Conferir a escala">A aba Escala mostra quem folga em cada dia. As outras abas são para consulta.</Step></div>
 
-                {/* Resumo */}
+                {/* Resumo em uma linha */}
                 {(() => {
                   const usedWeeks = weeks.filter((w) => assignments.some((a) => w.dates.includes(a.date)));
-                  const noWeekend = guardianInputs.filter((g) => !assignments.some((a) => a.guardianId === g.id && [0, 6].includes(weekdayOf(a.date))));
                   return (
-                    <div className="grid gap-2 grid-cols-2 md:grid-cols-4">
-                      <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Período com folgas</p>
-                        <p className="font-semibold">{usedWeeks.length ? `${dm(usedWeeks[0].dates[0])} a ${dm(usedWeeks[usedWeeks.length - 1].dates[6])}` : '—'}</p>
-                        <p className="text-xs text-muted-foreground">{usedWeeks.length} de {weeks.length} semana(s)</p></CardContent></Card>
-                      <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Folgas extras</p>
-                        <p className="font-semibold">{assignments.length}</p>
-                        <p className="text-xs text-muted-foreground">{guardianInputs.length} guardiões</p></CardContent></Card>
-                      <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Em sábado ou domingo</p>
-                        <p className="font-semibold">{assignments.filter((a) => [0, 6].includes(weekdayOf(a.date))).length}</p>
-                        <p className="text-xs text-muted-foreground">{noWeekend.length ? `sem fim de semana: ${noWeekend.map((g) => g.name.split(' ')[0]).join(', ')}` : 'todos com fim de semana'}</p></CardContent></Card>
-                      <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Quem cobre</p>
-                        {floaterInputs.map((f) => (
-                          <p key={f.id} className="text-sm truncate"><strong>{assignments.filter((a) => a.floaterId === f.id).length}</strong> · {f.name.split(' ').slice(0, 2).join(' ')}</p>
-                        ))}</CardContent></Card>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm rounded-lg border bg-muted/30 px-4 py-2.5">
+                      <span><strong>{assignments.length}</strong> folgas extras</span>
+                      <span>de <strong>{usedWeeks.length ? dm(usedWeeks[0].dates[0]) : '—'}</strong> a <strong>{usedWeeks.length ? dm(usedWeeks[usedWeeks.length - 1].dates[6]) : '—'}</strong></span>
+                      <span><strong>{assignments.filter((a) => weekdayOf(a.date) === 0).length}</strong> em domingo</span>
+                      <span className="text-muted-foreground">cobrem: {floaterInputs.map((f) => `${f.name.split(' ').slice(0, 3).join(' ')} (${assignments.filter((a) => a.floaterId === f.id).length})`).join(' · ')}</span>
                     </div>
                   );
                 })()}
 
-                {/* Rodízio de domingos */}
-                <Card>
-                  <CardContent className="p-4 space-y-2">
-                    <p className="font-semibold text-sm">Rodízio de domingos</p>
-                    <div className="overflow-x-auto rounded-md border">
-                      <table className="w-full text-sm min-w-[520px]">
-                        <thead><tr className="text-left text-xs text-muted-foreground bg-muted/50">
-                          <th className="py-1.5 px-3 font-medium">Guardião</th>
-                          <th className="py-1.5 px-3 font-medium">Mês passado</th>
-                          <th className="py-1.5 px-3 font-medium">Este mês</th>
-                          <th className="py-1.5 px-3 font-medium">Situação</th>
-                        </tr></thead>
-                        <tbody>
-                          {guardianInputs.map((gi) => {
-                            const h = sundayHist[gi.id] || { last: [], prev: [], other: [] };
-                            const now = [...h.other, ...assignments.filter((a) => a.guardianId === gi.id && weekdayOf(a.date) === 0 && a.date.startsWith(month)).map((a) => a.date)].sort();
-                            const prio = gi.sundayPriority === 0;
-                            return (
-                              <tr key={gi.id} className="border-t">
-                                <td className="py-1.5 px-3">{gi.name}</td>
-                                <td className="py-1.5 px-3">{h.last.length ? h.last.map(dm).join(', ') : '—'}</td>
-                                <td className="py-1.5 px-3">{now.length ? now.map(dm).join(', ') : '—'}</td>
-                                <td className="py-1.5 px-3">
-                                  {now.length > 1 ? <span className="text-red-700 dark:text-red-300 font-medium">2 domingos no mês — confira</span>
-                                    : prio && !now.length ? <span className="text-amber-700 dark:text-amber-300 font-medium">Prioridade — ainda sem domingo</span>
-                                      : prio ? <span className="text-emerald-700 dark:text-emerald-300">Prioridade atendida</span>
-                                        : now.length ? 'Ganhou vaga que sobrou' : 'Folgou mês passado'}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </CardContent>
-                </Card>
+                <div className="flex gap-1 rounded-lg bg-muted p-1 text-sm overflow-x-auto">
+                  {([['escala', 'Escala'], ['cobre', 'Quem cobre'], ['domingos', 'Domingos'], ['trocas', `Trocas de folga${swapRequests.filter((r) => r.status === 'open').length ? ` (${swapRequests.filter((r) => r.status === 'open').length})` : ''}`]] as const).map(([k, label]) => (
+                    <button key={k} type="button" onClick={() => setResultTab(k as any)}
+                      className={`flex-1 whitespace-nowrap rounded-md px-3 py-1.5 font-medium ${resultTab === k ? 'bg-background shadow' : 'text-muted-foreground'}`}>{label}</button>
+                  ))}
+                </div>
 
+                {resultTab === 'escala' && (<>
                 {/* Escala */}
                 <Card>
                   <CardHeader className="pb-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <CardTitle className="text-base flex-1">Escala de folgas</CardTitle>
+                      <p className="text-sm text-muted-foreground flex-1">Toque numa linha para trocar o dia, quem cobre, ou trocar com outro guardião.</p>
                       <div className="flex gap-1 rounded-lg bg-muted p-1 text-sm">
-                        {([['data', 'Por data'], ['guardiao', 'Por guardião']] as const).map(([k, label]) => (
+                        {([['data', 'Lista por dia'], ['guardiao', 'Quadro por guardião']] as const).map(([k, label]) => (
                           <button key={k} type="button" onClick={() => setView(k)}
                             className={`rounded-md px-3 py-1 font-medium ${view === k ? 'bg-background shadow' : 'text-muted-foreground'}`}>{label}</button>
                         ))}
                       </div>
                     </div>
-                    <p className="text-xs text-muted-foreground">Toque numa folga para trocar o dia, quem cobre, ou trocar com outro guardião.</p>
                   </CardHeader>
                   {view === 'data' ? (
                     <CardContent className="space-y-4">
@@ -1066,6 +1027,9 @@ export default function RotationSchedule() {
                   )}
                 </Card>
 
+                </>)}
+
+                {resultTab === 'cobre' && (<>
                 {/* Agenda de quem cobre */}
                 <Card>
                   <CardHeader className="pb-3">
@@ -1113,30 +1077,49 @@ export default function RotationSchedule() {
                   </CardContent>
                 </Card>
 
-                <div className="sticky bottom-0 z-10 -mx-4 px-4 py-3 bg-background/95 backdrop-blur border-t flex flex-wrap items-center gap-2 justify-end">
-                  <span className="mr-auto"><Step n={4} title="Salvar e enviar" /></span>
-                  {plan && (
-                    <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={deletePlan} disabled={saving}>
-                      Apagar esta escala
-                    </Button>
-                  )}
-                  <Button variant="outline" onClick={() => save(false)} disabled={saving || problems.length > 0}>
-                    {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
-                    Salvar rascunho
-                  </Button>
-                  {hasPartnerSlots && !isPublished && (
-                    <Button variant="outline" className="border-sky-400 text-sky-700 dark:text-sky-300" onClick={() => save('partner')} disabled={saving || problems.length > 0}>
-                      <Send className="h-4 w-4 mr-2" />
-                      {plan?.status === 'partner_review' || plan?.status === 'partner_confirmed' ? 'Devolver para a parceira analisar' : 'Enviar para a parceira analisar'}
-                    </Button>
-                  )}
-                  <Button onClick={() => save(true)} disabled={saving || problems.length > 0}>
-                    {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Send className="h-4 w-4 mr-2" />}
-                    {isPublished ? 'Salvar e avisar quem mudou' : hasPartnerSlots ? 'Aprovar e publicar' : 'Publicar e enviar no WhatsApp'}
-                  </Button>
-                </div>
-                {dirty && <p className="text-xs text-muted-foreground text-right">Há mudanças não salvas.</p>}
+                </>)}
 
+                {resultTab === 'domingos' && (<>
+                {/* Rodízio de domingos */}
+                <Card>
+                  <CardContent className="p-4 space-y-2">
+                    <p className="font-semibold text-sm">Rodízio de domingos</p>
+                    <div className="overflow-x-auto rounded-md border">
+                      <table className="w-full text-sm min-w-[520px]">
+                        <thead><tr className="text-left text-xs text-muted-foreground bg-muted/50">
+                          <th className="py-1.5 px-3 font-medium">Guardião</th>
+                          <th className="py-1.5 px-3 font-medium">Mês passado</th>
+                          <th className="py-1.5 px-3 font-medium">Este mês</th>
+                          <th className="py-1.5 px-3 font-medium">Situação</th>
+                        </tr></thead>
+                        <tbody>
+                          {guardianInputs.map((gi) => {
+                            const h = sundayHist[gi.id] || { last: [], prev: [], other: [] };
+                            const now = [...h.other, ...assignments.filter((a) => a.guardianId === gi.id && weekdayOf(a.date) === 0 && a.date.startsWith(month)).map((a) => a.date)].sort();
+                            const prio = gi.sundayPriority === 0;
+                            return (
+                              <tr key={gi.id} className="border-t">
+                                <td className="py-1.5 px-3">{gi.name}</td>
+                                <td className="py-1.5 px-3">{h.last.length ? h.last.map(dm).join(', ') : '—'}</td>
+                                <td className="py-1.5 px-3">{now.length ? now.map(dm).join(', ') : '—'}</td>
+                                <td className="py-1.5 px-3">
+                                  {now.length > 1 ? <span className="text-red-700 dark:text-red-300 font-medium">2 domingos no mês — confira</span>
+                                    : prio && !now.length ? <span className="text-amber-700 dark:text-amber-300 font-medium">Prioridade — ainda sem domingo</span>
+                                      : prio ? <span className="text-emerald-700 dark:text-emerald-300">Prioridade atendida</span>
+                                        : now.length ? 'Ganhou vaga que sobrou' : 'Folgou mês passado'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </CardContent>
+                </Card>
+
+                </>)}
+
+                {resultTab === 'trocas' && (<>
                 {/* Troca de folga entre guardiões */}
                 <Card>
                   <CardContent className="p-4 space-y-3">
@@ -1177,6 +1160,32 @@ export default function RotationSchedule() {
                     )}
                   </CardContent>
                 </Card>
+                </>)}
+
+                <div className="sticky bottom-0 z-10 -mx-4 px-4 py-3 bg-background/95 backdrop-blur border-t flex flex-wrap items-center gap-2 justify-end">
+                  <span className="mr-auto"><Step n={4} title="Salvar e enviar" /></span>
+                  {plan && (
+                    <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={deletePlan} disabled={saving}>
+                      Apagar esta escala
+                    </Button>
+                  )}
+                  <Button variant="outline" onClick={() => save(false)} disabled={saving || problems.length > 0}>
+                    {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
+                    Salvar rascunho
+                  </Button>
+                  {hasPartnerSlots && !isPublished && (
+                    <Button variant="outline" className="border-sky-400 text-sky-700 dark:text-sky-300" onClick={() => save('partner')} disabled={saving || problems.length > 0}>
+                      <Send className="h-4 w-4 mr-2" />
+                      {plan?.status === 'partner_review' || plan?.status === 'partner_confirmed' ? 'Devolver para a parceira analisar' : 'Enviar para a parceira analisar'}
+                    </Button>
+                  )}
+                  <Button onClick={() => save(true)} disabled={saving || problems.length > 0}>
+                    {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Send className="h-4 w-4 mr-2" />}
+                    {isPublished ? 'Salvar e avisar quem mudou' : hasPartnerSlots ? 'Aprovar e publicar' : 'Publicar e enviar no WhatsApp'}
+                  </Button>
+                </div>
+                {dirty && <p className="text-xs text-muted-foreground text-right">Há mudanças não salvas.</p>}
+
               </>
             )}
           </>
