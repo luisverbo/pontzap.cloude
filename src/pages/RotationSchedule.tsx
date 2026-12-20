@@ -131,6 +131,8 @@ export default function RotationSchedule() {
   const [genSpan, setGenSpan] = useState<'1' | '2' | '3' | 'all'>('all');
   const [view, setView] = useState<'data' | 'guardiao'>('data');
   const [configOpen, setConfigOpen] = useState(true);
+  const [swapsSuspended, setSwapsSuspended] = useState(false);
+  const [swapRequests, setSwapRequests] = useState<{ id: string; created_at: string; status: string; requester: string; requester_date: string; desired_date: string | null; acceptor: string | null; acceptor_date: string | null }[]>([]);
   const [showAllFloaters, setShowAllFloaters] = useState(false);
 
   const weeks = useMemo(() => weeksOfMonth(month), [month]);
@@ -280,6 +282,22 @@ export default function RotationSchedule() {
       }
       setDirty(false);
       setConfigOpen(!existing);
+
+      // Troca de folga entre guardiões: liberada? e quem pediu
+      const { data: comp } = await supabase.from('companies').select('rotation_swaps_suspended').eq('id', cid).maybeSingle();
+      setSwapsSuspended(!!(comp as any)?.rotation_swaps_suspended);
+      if (existing) {
+        const { data: sw } = await supabase.from('rotation_swaps' as any)
+          .select('id, created_at, status, requester_id, requester_date, desired_date, acceptor_id, acceptor_date')
+          .eq('plan_id', (existing as any).id).order('created_at', { ascending: false });
+        const nm = (id: string | null) => (id ? employees.find((e) => e.id === id)?.profile?.name || 'Funcionário' : null);
+        setSwapRequests((sw || []).map((r: any) => ({
+          id: r.id, created_at: r.created_at, status: r.status, requester: nm(r.requester_id) || 'Funcionário',
+          requester_date: r.requester_date, desired_date: r.desired_date, acceptor: nm(r.acceptor_id), acceptor_date: r.acceptor_date,
+        })));
+      } else {
+        setSwapRequests([]);
+      }
     } catch (e) {
       console.error('Erro ao carregar a escala:', e);
       toast.error('Erro ao carregar a escala do mês.');
@@ -497,6 +515,14 @@ export default function RotationSchedule() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const toggleSwaps = async (suspend: boolean) => {
+    if (!companyId) return;
+    const { error } = await supabase.from('companies').update({ rotation_swaps_suspended: suspend } as any).eq('id', companyId);
+    if (error) { toast.error(`Erro: ${error.message}`); return; }
+    setSwapsSuspended(suspend);
+    toast.success(suspend ? 'Troca de folga suspensa. No app aparece "suspensa por enquanto".' : 'Troca de folga liberada para os guardiões.');
   };
 
   // ------------------------------------------------------------ tela
@@ -1008,6 +1034,47 @@ export default function RotationSchedule() {
                   </Button>
                 </div>
                 {dirty && <p className="text-xs text-muted-foreground text-right">Há mudanças não salvas.</p>}
+
+                {/* Troca de folga entre guardiões */}
+                <Card>
+                  <CardContent className="p-4 space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-semibold flex-1">Troca de folga entre guardiões (pelo app)</p>
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${swapsSuspended ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100' : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-100'}`}>
+                        {swapsSuspended ? 'Suspensa' : 'Liberada'}
+                      </span>
+                      <Button size="sm" variant="outline" onClick={() => toggleSwaps(!swapsSuspended)}>
+                        {swapsSuspended ? 'Liberar a troca' : 'Suspender a troca'}
+                      </Button>
+                    </div>
+                    {swapRequests.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">Nenhum pedido de troca nesta escala.</p>
+                    ) : (
+                      <div className="overflow-x-auto rounded-md border">
+                        <table className="w-full text-sm min-w-[560px]">
+                          <thead><tr className="text-left text-xs text-muted-foreground bg-muted/50">
+                            <th className="py-1.5 px-3 font-medium">Pedido em</th><th className="py-1.5 px-3 font-medium">Quem pediu</th>
+                            <th className="py-1.5 px-3 font-medium">Troca</th><th className="py-1.5 px-3 font-medium">Situação</th>
+                          </tr></thead>
+                          <tbody>
+                            {swapRequests.map((r) => (
+                              <tr key={r.id} className="border-t">
+                                <td className="py-1.5 px-3 whitespace-nowrap">{new Date(r.created_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</td>
+                                <td className="py-1.5 px-3">{r.requester}</td>
+                                <td className="py-1.5 px-3">folga de {dm(r.requester_date)} → {r.desired_date ? dm(r.desired_date) : 'qualquer dia'}</td>
+                                <td className="py-1.5 px-3">
+                                  {r.status === 'accepted' ? `Trocou com ${r.acceptor?.split(' ')[0] ?? '—'}${r.acceptor_date ? ` (${dm(r.acceptor_date)})` : ''}`
+                                    : r.status === 'open' ? (swapsSuspended ? 'Aberto — travado (suspensa)' : 'Aberto, esperando colega')
+                                      : r.status === 'cancelled' ? 'Cancelado' : r.status === 'expired' ? 'Expirado' : r.status}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
               </>
             )}
           </>

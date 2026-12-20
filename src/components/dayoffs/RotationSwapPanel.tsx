@@ -63,6 +63,8 @@ export function RotationSwapPanel({ onChanged }: { onChanged?: () => void }) {
   const [mode, setMode] = useState<'specific' | 'any'>('specific');
   const [desired, setDesired] = useState('');
   const [ack, setAck] = useState(false);
+  const [suspended, setSuspended] = useState(false);
+  const SUSPENDED_MSG = 'A troca de folga está suspensa por enquanto. Fale com a empresa.';
 
   const load = useCallback(async () => {
     const { data, error } = await supabase.rpc('my_rotation_swap_context' as any);
@@ -71,6 +73,8 @@ export function RotationSwapPanel({ onChanged }: { onChanged?: () => void }) {
     setSwappable(ctx.swappable || []);
     setRequests(ctx.my_requests || []);
     setOffers(ctx.offers || []);
+    const { data: sus } = await (supabase.rpc as any)('rotation_swaps_suspended');
+    setSuspended(!!sus);
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -81,6 +85,7 @@ export function RotationSwapPanel({ onChanged }: { onChanged?: () => void }) {
   const openDayOffIds = new Set(openRequests.map((r) => r.requester_date));
 
   const startAsk = (s: Swappable) => {
+    if (suspended) { toast.info(SUSPENDED_MSG, { duration: 6000 }); return; }
     setAsking(s);
     setMode('specific');
     setDesired('');
@@ -113,6 +118,7 @@ export function RotationSwapPanel({ onChanged }: { onChanged?: () => void }) {
   };
 
   const act = async (action: 'accept' | 'decline' | 'cancel', swapId: string) => {
+    if (suspended && action === 'accept') { toast.info(SUSPENDED_MSG, { duration: 6000 }); return; }
     setBusy(swapId);
     try {
       await callSwap({ action, swapId });
@@ -137,6 +143,11 @@ export function RotationSwapPanel({ onChanged }: { onChanged?: () => void }) {
   return (
     <div className="space-y-3">
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider px-1">Troca de folga</h2>
+      {suspended && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-3 text-sm">
+          ⏸️ <strong>Troca de folga suspensa por enquanto.</strong> A empresa está ajustando a escala nova. Fale com ela se precisar.
+        </div>
+      )}
 
       {/* Ofertas de colegas */}
       {offers.map((o) => (
