@@ -132,9 +132,28 @@ serve(async (req: Request): Promise<Response> => {
 
         if (field !== "messages") continue;
 
+        // Status de cada mensagem enviada → histórico do painel.
+        // Só avança (enviada → entregue → lida); "falhou" sempre vale.
+        const RANK: Record<string, number> = { enviada: 1, entregue: 2, lida: 3 };
+        const MAP: Record<string, string> = { sent: "enviada", delivered: "entregue", read: "lida", failed: "falhou" };
         for (const st of value.statuses ?? []) {
           if (st.status === "failed") {
             console.error("WhatsApp não entregou:", st.recipient_id, JSON.stringify(st.errors ?? []));
+          }
+          const next = MAP[st.status];
+          if (!st.id || !next) continue;
+          try {
+            const { data: row } = await db.from("whatsapp_messages").select("id, status").eq("wa_message_id", st.id).maybeSingle();
+            if (!row) continue;
+            if (next !== "falhou" && (RANK[next] ?? 0) <= (RANK[row.status] ?? 0)) continue;
+            const err = st.errors?.[0];
+            await db.from("whatsapp_messages").update({
+              status: next,
+              error: next === "falhou" ? `${err?.code ?? ""} ${err?.title ?? err?.message ?? ""}`.trim() || "não entregue" : null,
+              updated_at: new Date().toISOString(),
+            }).eq("id", row.id);
+          } catch (e) {
+            console.error("status da mensagem:", e);
           }
         }
 

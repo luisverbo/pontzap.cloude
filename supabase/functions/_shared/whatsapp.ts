@@ -131,6 +131,10 @@ const metaErrorText = (r: MetaResult) =>
   `${r.status} ${r.data?.error?.code ?? ""} ${r.data?.error?.message ?? ""}`.trim();
 
 async function sendMetaText(config: WhatsAppConfig, to: string, body: string): Promise<boolean> {
+  return (await sendMetaTextR(config, to, body)).ok;
+}
+
+async function sendMetaTextR(config: WhatsAppConfig, to: string, body: string): Promise<MetaResult> {
   const r = await metaRequest(config, `${config.meta!.phoneNumberId}/messages`, {
     body: {
       messaging_product: "whatsapp",
@@ -141,7 +145,7 @@ async function sendMetaText(config: WhatsAppConfig, to: string, body: string): P
     },
   });
   if (!r.ok) console.error("Meta: falha no texto:", metaErrorText(r));
-  return r.ok;
+  return r;
 }
 
 /** Janela de 24 h aberta para este número? (uso fora deste módulo) */
@@ -206,7 +210,7 @@ async function sendMetaTemplate(
   params: unknown[],
   buttonPayloads: string[],
   urlSuffix?: string,
-): Promise<boolean> {
+): Promise<MetaResult> {
   const def: TemplateDef = TEMPLATES[key];
   const components: unknown[] = [
     { type: "body", parameters: params.map((p) => ({ type: "text", text: sanitizeParam(p) })) },
@@ -238,7 +242,7 @@ async function sendMetaTemplate(
     },
   });
   if (!r.ok) console.error(`Meta: falha no template ${def.name}:`, metaErrorText(r));
-  return r.ok;
+  return r;
 }
 
 /**
@@ -316,6 +320,56 @@ export interface TemplateSpec {
   buttons?: string[];
   /** Sufixo do botão de link do template (ex.: token do arquivo). */
   urlSuffix?: string;
+  /** Para o histórico de mensagens do painel (descobre sozinho se faltar). */
+  log?: { companyId?: string | null; name?: string | null; kind?: string };
+}
+
+/** Histórico do painel: de qual empresa e de quem é este número? */
+async function whoIs(supabase: any, to: string): Promise<{ companyId: string | null; name: string | null }> {
+  const tail = to.slice(-8);
+  try {
+    const { data: rec } = await supabase.from("notification_recipients")
+      .select("company_id, name").ilike("whatsapp", `%${tail}`).limit(1);
+    if (rec?.[0]) return { companyId: rec[0].company_id, name: rec[0].name };
+    const { data: prof } = await supabase.from("profiles").select("id, name").ilike("phone", `%${tail}`).limit(1);
+    if (prof?.[0]) {
+      const { data: emp } = await supabase.from("employees").select("company_id").eq("user_id", prof[0].id).maybeSingle();
+      return { companyId: emp?.company_id ?? null, name: prof[0].name };
+    }
+    const { data: part } = await supabase.from("partner_companies").select("company_id, name").ilike("whatsapp", `%${tail}`).limit(1);
+    if (part?.[0]) return { companyId: part[0].company_id, name: part[0].name };
+    const { data: acc } = await supabase.from("overtime_config").select("company_id, accountant_name").ilike("accountant_whatsapp", `%${tail}`).limit(1);
+    if (acc?.[0]) return { companyId: acc[0].company_id, name: acc[0].accountant_name || "Contadora" };
+  } catch { /* histórico nunca derruba o envio */ }
+  return { companyId: null, name: null };
+}
+
+async function logMessage(
+  supabase: any, to: string, text: string, spec: TemplateSpec, via: "texto" | "template", r: MetaResult | null, ok: boolean,
+) {
+  try {
+    let companyId = spec.log?.companyId ?? null;
+    let name = spec.log?.name ?? null;
+    if (!companyId || !name) {
+      const w = await whoIs(supabase, to);
+      companyId ||= w.companyId;
+      name ||= w.name;
+    }
+    await supabase.from("whatsapp_messages").insert({
+      company_id: companyId,
+      phone: to,
+      recipient_name: name,
+      kind: spec.log?.kind ?? (TEMPLATES as any)[spec.template]?.purpose ?? spec.template,
+      template: spec.template,
+      via,
+      body: text.slice(0, 4000),
+      wa_message_id: r?.data?.messages?.[0]?.id ?? null,
+      status: ok ? "enviada" : "falhou",
+      error: ok ? null : (r ? metaErrorText(r) : "não foi possível enviar"),
+    });
+  } catch (e) {
+    console.error("histórico de mensagens:", e);
+  }
 }
 
 /**
@@ -334,13 +388,17 @@ export async function sendNotification(
   text: string,
   spec: TemplateSpec,
 ): Promise<boolean> {
-  if (config.provider !== "meta") return sendWhatsAppMessage(phone, text, config);
-
   const to = formatPhoneNumber(phone);
+  if (config.provider !== "meta") {
+    const ok = await sendWhatsAppMessage(phone, text, config);
+    await logMessage(supabase, to, text, spec, "texto", null, ok);
+    return ok;
+  }
+
   try {
     if (await isWindowOpen(supabase, to)) {
-      const sent = await sendMetaText(config, to, text);
-      if (sent) return true;
+      const r = await sendMetaTextR(config, to, text);
+      if (r.ok) { await logMessage(supabase, to, text, spec, "texto", r, true); return true; }
       // Janela pode ter fechado nesse meio-tempo — cai para o template.
     }
 
@@ -354,9 +412,12 @@ export async function sendNotification(
       payloads = payloads.map((p) => (p === "@details" ? `detail:${data?.id ?? ""}` : p));
     }
 
-    return await sendMetaTemplate(config, to, spec.template, spec.params, payloads, spec.urlSuffix);
+    const r = await sendMetaTemplate(config, to, spec.template, spec.params, payloads, spec.urlSuffix);
+    await logMessage(supabase, to, text, spec, "template", r, r.ok);
+    return r.ok;
   } catch (error) {
     console.error("Erro ao enviar aviso pela API oficial:", error);
+    await logMessage(supabase, to, text, spec, "template", null, false);
     return false;
   }
 }

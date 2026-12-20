@@ -38,6 +38,7 @@ import {
   CalendarRange,
   Timer,
   Handshake,
+  MessagesSquare,
 } from 'lucide-react';
 
 interface NavItem {
@@ -108,6 +109,7 @@ const navGroups: NavGroup[] = [
       { label: 'Justificativas', href: '/justificativas', icon: <FileHeart className="h-4 w-4" />, roles: ['admin', 'manager'] },
       { label: 'Vale / Adiantamento', href: '/vales', icon: <Wallet className="h-4 w-4" />, roles: ['admin', 'manager'] },
       { label: 'Notificações', href: '/notifications', icon: <Bell className="h-4 w-4" />, roles: ['admin'] },
+      { label: 'Mensagens enviadas', href: '/mensagens', icon: <MessagesSquare className="h-4 w-4" />, roles: ['admin', 'manager'] },
       { label: 'Financeiro', href: '/financeiro', icon: <DollarSign className="h-4 w-4" />, roles: ['admin'] },
     ],
   },

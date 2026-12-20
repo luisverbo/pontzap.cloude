@@ -44,6 +44,7 @@ import MyHandovers from "./pages/MyHandovers";
 import RotationSchedule from "./pages/RotationSchedule";
 import Overtime from "./pages/Overtime";
 import Partners from "./pages/Partners";
+import WhatsAppMessages from "./pages/WhatsAppMessages";
 import PartnerPortal from "./pages/PartnerPortal";
 import MyPartner from "./pages/MyPartner";
 import BlockedAccess from "./pages/BlockedAccess";
@@ -125,6 +126,15 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['employee']}>
             <MyPartner />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/mensagens"
+        element={
+          <ProtectedRoute allowedRoles={['admin', 'manager']}>
+            <WhatsAppMessages />
           </ProtectedRoute>
         }
       />

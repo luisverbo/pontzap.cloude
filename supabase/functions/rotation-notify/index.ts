@@ -167,7 +167,14 @@ serve(async (req: Request): Promise<Response> => {
         const content = `${situation}|${lines.join("|")}`;
         const hash = await sha256(content);
         if (mode === "changed" && notified[p.id] === hash) { report.skipped++; continue; }
-        if (!p.whatsapp?.trim()) { report.noPhone.push(p.name); continue; }
+        if (!p.whatsapp?.trim()) {
+          report.noPhone.push(p.name);
+          await db.from("whatsapp_messages").insert({
+            company_id: plan.company_id, phone: "—", recipient_name: p.name, kind: `Escala ${monthLabel} — empresa parceira`,
+            via: "texto", status: "falhou", error: "Sem WhatsApp no cadastro",
+          });
+          continue;
+        }
         const text = [
           title, `${companyName} · ${monthLabel}`, ``,
           ...(lines.length ? lines : ["Nenhuma cobertura neste mês."]), ``,
@@ -180,6 +187,7 @@ serve(async (req: Request): Promise<Response> => {
           template: "parceira_escala",
           params: [companyName, monthLabel, String(mine.length), situation],
           urlSuffix: p.portal_token,
+          log: { companyId: plan.company_id, name: p.name, kind: `Escala ${monthLabel} — empresa parceira` },
         });
         if (ok) { report.sent++; notified[p.id] = hash; } else report.failed.push(p.name);
       }
@@ -213,8 +221,16 @@ serve(async (req: Request): Promise<Response> => {
       let ok = false;
       if (!phone?.trim()) {
         report.noPhone.push(nameOf(employeeId));
+        await db.from("whatsapp_messages").insert({
+          company_id: plan.company_id, phone: "—", recipient_name: nameOf(employeeId),
+          kind: role === "guardian" ? `Escala ${monthLabel} — folgas do guardião` : `Escala ${monthLabel} — coberturas do folguista`,
+          via: "texto", body: buildText(!!before), status: "falhou", error: "Sem WhatsApp no cadastro",
+        });
       } else {
-        ok = await sendNotification(db, waConfig, phone, buildText(!!before), spec);
+        ok = await sendNotification(db, waConfig, phone, buildText(!!before), {
+          ...spec, log: { companyId: plan.company_id, name: nameOf(employeeId),
+            kind: role === "guardian" ? `Escala ${monthLabel} — folgas do guardião` : `Escala ${monthLabel} — coberturas do folguista` },
+        });
         if (ok) report.sent++; else report.failed.push(nameOf(employeeId));
       }
       await db.from("rotation_plan_notifications").upsert({
