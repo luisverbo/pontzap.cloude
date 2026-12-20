@@ -241,6 +241,20 @@ async function sendMetaTemplate(
       template: { name: def.name, language: { code: TEMPLATE_LANGUAGE }, components },
     },
   });
+  if (!r.ok && def.fallbackName) {
+    // Versão nova ainda não aprovada: manda a antiga (só o texto, sem botões).
+    console.warn(`Meta: ${def.name} falhou (${metaErrorText(r)}); usando ${def.fallbackName}`);
+    const old = await metaRequest(config, `${config.meta!.phoneNumberId}/messages`, {
+      body: {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to,
+        type: "template",
+        template: { name: def.fallbackName, language: { code: TEMPLATE_LANGUAGE }, components: [components[0]] },
+      },
+    });
+    if (old.ok) return old;
+  }
   if (!r.ok) console.error(`Meta: falha no template ${def.name}:`, metaErrorText(r));
   return r;
 }

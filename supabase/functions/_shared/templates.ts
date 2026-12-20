@@ -32,6 +32,11 @@ export interface TemplateDef {
    * e o envio completa com o sufixo (ex.: um token).
    */
   urlButton?: { text: string; url: string; example: string };
+  /**
+   * Versão antiga (já aprovada, sem botões) usada enquanto a Meta não aprova
+   * esta — a mensagem nunca deixa de sair.
+   */
+  fallbackName?: string;
 }
 
 const FUNCTIONS_URL = `${(Deno.env.get("SUPABASE_URL") ?? "").replace(/\/$/, "")}/functions/v1`;
@@ -216,6 +221,7 @@ export const TEMPLATES = {
   escala_folgas: {
     // v2: com o botão "Recebi a escala" (o toque abre a janela de 24 h)
     name: "pontzap_escala_folgas_v2",
+    fallbackName: "pontzap_escala_folgas",
     purpose: "Escala do mês publicada — folgas do guardião",
     audience: "Guardião",
     body:
