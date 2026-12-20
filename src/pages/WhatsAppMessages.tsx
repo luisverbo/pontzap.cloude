@@ -4,13 +4,16 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Checkbox } from '@/components/ui/checkbox';
+import { useEmployees } from '@/hooks/useEmployees';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { MasterCompanyNotice } from '@/components/MasterCompanyNotice';
 import { supabase } from '@/integrations/supabase/client';
 import { getCompanyScope, NO_COMPANY_ID } from '@/lib/companyScope';
 import { toast } from 'sonner';
-import { MessagesSquare, RefreshCw, Check, CheckCheck, X, ChevronDown, ChevronRight } from 'lucide-react';
+import { MessagesSquare, RefreshCw, Check, CheckCheck, X, ChevronDown, ChevronRight, Send, Loader2, ThumbsUp } from 'lucide-react';
 
 interface Msg {
   id: string;
@@ -23,6 +26,7 @@ interface Msg {
   error: string | null;
   created_at: string;
   updated_at: string;
+  acked_at: string | null;
 }
 
 const STATUS: Record<Msg['status'], { label: string; cls: string; icon: JSX.Element; help: string }> = {
@@ -46,6 +50,83 @@ const explain = (e: string | null) => {
 
 const PERIODS = [['1', 'Hoje'], ['7', 'Últimos 7 dias'], ['30', 'Últimos 30 dias']] as const;
 
+type Group = 'guardioes' | 'cobrem' | 'todos' | 'escolher';
+
+/** Escrever um recado para os funcionários (ex.: "essa é a escala correta"). */
+function Composer({ onSent }: { onSent: () => void }) {
+  const { employees } = useEmployees();
+  const active = employees.filter((e) => e.is_active);
+  const [group, setGroup] = useState<Group>('guardioes');
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const isCover = (e: any) => e.type === 'substitute' || !!e.partner_id;
+  const targets = group === 'escolher' ? active.filter((e) => picked.has(e.id))
+    : group === 'guardioes' ? active.filter((e) => !isCover(e))
+      : group === 'cobrem' ? active.filter((e) => isCover(e)) : active;
+
+  const send = async () => {
+    if (!targets.length) { toast.error('Escolha pelo menos uma pessoa.'); return; }
+    if (text.trim().length < 3) { toast.error('Escreva a mensagem.'); return; }
+    if (!window.confirm(`Enviar esta mensagem para ${targets.length} pessoa(s) no WhatsApp?`)) return;
+    setBusy(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('company-message', { body: { employeeIds: targets.map((e) => e.id), text } });
+      if (error) {
+        let info: any = {};
+        try { info = await (error as any).context?.json?.(); } catch { /* ignore */ }
+        throw new Error(info?.error || error.message);
+      }
+      const r = data as any;
+      const extra = [r.noPhone?.length ? `sem WhatsApp: ${r.noPhone.join(', ')}` : '', r.failed?.length ? `não saiu: ${r.failed.join(', ')}` : ''].filter(Boolean).join(' · ');
+      toast.success(`${r.sent} mensagem(ns) enviada(s).${extra ? ` ${extra}.` : ''}`, { duration: 9000 });
+      setText('');
+      onSent();
+    } catch (e: any) {
+      toast.error(e?.message || 'Erro ao enviar.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardContent className="p-4 space-y-3">
+        <p className="font-semibold">Escrever mensagem</p>
+        <div className="flex flex-wrap gap-1.5">
+          {([['guardioes', 'Guardiões'], ['cobrem', 'Folguistas e parceira'], ['todos', 'Todos'], ['escolher', 'Escolher']] as const).map(([k, l]) => (
+            <button key={k} type="button" onClick={() => setGroup(k)}
+              className={`rounded-full border px-3 py-1 text-sm ${group === k ? 'bg-primary text-primary-foreground border-primary' : 'hover:border-primary'}`}>{l}</button>
+          ))}
+        </div>
+        {group === 'escolher' ? (
+          <div className="max-h-48 overflow-y-auto rounded-md border p-2 grid sm:grid-cols-2 gap-1">
+            {active.map((e) => (
+              <label key={e.id} className="flex items-center gap-2 text-sm">
+                <Checkbox checked={picked.has(e.id)} onCheckedChange={(v) => { const n = new Set(picked); if (v) n.add(e.id); else n.delete(e.id); setPicked(n); }} />
+                {e.profile?.name || 'Funcionário'}
+              </label>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">Vai para: {targets.map((e) => e.profile?.name?.split(' ')[0]).join(', ') || 'ninguém'}</p>
+        )}
+        <Textarea rows={3} maxLength={900} placeholder="Ex.: Pessoal, a escala enviada mais cedo estava errada. Vale a nova que vocês receberam agora."
+          value={text} onChange={(e) => setText(e.target.value)} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button onClick={send} disabled={busy}>
+            {busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Send className="h-4 w-4 mr-2" />}Enviar para {targets.length}
+          </Button>
+          <p className="text-xs text-muted-foreground flex-1">
+            Quem falou com o número nas últimas 24h recebe a mensagem como está (grátis). Os outros recebem pelo modelo
+            "Aviso da empresa", com o seu texto dentro — esse modelo precisa estar aprovado na Meta.
+          </p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function WhatsAppMessages() {
   const [rows, setRows] = useState<Msg[]>([]);
   const [loading, setLoading] = useState(true);
@@ -64,7 +145,7 @@ export default function WhatsAppMessages() {
       const since = new Date(Date.now() - (Number(period) - 1) * 86400000);
       since.setHours(0, 0, 0, 0);
       const { data, error } = await supabase.from('whatsapp_messages' as any)
-        .select('id, phone, recipient_name, kind, via, body, status, error, created_at, updated_at')
+        .select('id, phone, recipient_name, kind, via, body, status, error, created_at, updated_at, acked_at')
         .eq('company_id', cid).gte('created_at', since.toISOString())
         .order('created_at', { ascending: false }).limit(500);
       if (error) throw error;
@@ -94,6 +175,8 @@ export default function WhatsAppMessages() {
           actions={<Button variant="outline" onClick={load}><RefreshCw className="h-4 w-4 mr-2" />Atualizar</Button>}
         />
         <MasterCompanyNotice />
+
+        <Composer onSent={load} />
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
           {(['lida', 'entregue', 'enviada', 'falhou'] as const).map((s) => (
@@ -146,6 +229,7 @@ export default function WhatsAppMessages() {
                       </div>
                       <div className="text-right shrink-0">
                         <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.icon}{st.label}</span>
+                        {m.acked_at && <span className="ml-1 inline-flex items-center gap-1 rounded-full bg-emerald-600 text-white px-2 py-0.5 text-xs font-medium"><ThumbsUp className="h-3 w-3" />Confirmou</span>}
                         <p className="text-[11px] text-muted-foreground mt-0.5">{new Date(m.created_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</p>
                       </div>
                     </button>

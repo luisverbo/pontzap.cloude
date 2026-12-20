@@ -258,7 +258,7 @@ serve(async (req: Request): Promise<Response> => {
           ``,
           `Em caso de dúvida, fale com a empresa.`,
         ].join("\n"),
-        { template: "escala_folgas", params: [monthLabel, companyName, summary, fixedOffLabel(g.off_weekdays)] },
+        { template: "escala_folgas", params: [monthLabel, companyName, summary, fixedOffLabel(g.off_weekdays)], buttons: ["escala_ok"] },
       );
     }
 

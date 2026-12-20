@@ -176,7 +176,18 @@ serve(async (req: Request): Promise<Response> => {
             : msg.type === "interactive" ? msg.interactive?.button_reply?.id ?? null
             : null;
 
+          // Tocou num botão de uma mensagem nossa: marca no histórico do painel.
+          if (buttonPayload && msg.context?.id) {
+            await db.from("whatsapp_messages").update({ acked_at: new Date().toISOString() })
+              .eq("wa_message_id", msg.context.id).is("acked_at", null);
+          }
+
           if (!buttonPayload || buttonPayload === "ack") continue;
+
+          if (buttonPayload === "escala_ok") {
+            await reply(from, "✅ Obrigado! Recebimento da escala confirmado.");
+            continue;
+          }
 
           // Lembrete "manter janela aberta": o toque já renovou a janela acima.
           if (buttonPayload === "keepalive") {

@@ -214,7 +214,8 @@ export const TEMPLATES = {
   },
 
   escala_folgas: {
-    name: "pontzap_escala_folgas",
+    // v2: com o botão "Recebi a escala" (o toque abre a janela de 24 h)
+    name: "pontzap_escala_folgas_v2",
     purpose: "Escala do mês publicada — folgas do guardião",
     audience: "Guardião",
     body:
@@ -223,6 +224,19 @@ export const TEMPLATES = {
       "Em caso de dúvida, fale com a empresa.",
     examples: ["dezembro de 2026", "Aqualife Piscinas", "sáb 12/12, ter 15/12, qui 24/12, sex 01/01", "toda segunda"],
     footer: FOOTER,
+    buttons: ["Recebi a escala"],
+  },
+
+  aviso_empresa: {
+    name: "pontzap_aviso_empresa",
+    purpose: "Recado da empresa sobre a escala (escrito no painel)",
+    audience: "Funcionários escolhidos pela empresa",
+    body:
+      "Aviso da empresa {{1}} sobre a sua escala de trabalho: {{2}}. " +
+      "Em caso de dúvida, fale com a empresa.",
+    examples: ["Aqualife Piscinas", "a escala de folgas enviada mais cedo foi corrigida, vale a nova que você recebeu agora"],
+    footer: FOOTER,
+    buttons: ["Ok, ciente"],
   },
 
   escala_coberturas: {
