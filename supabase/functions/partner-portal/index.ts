@@ -12,6 +12,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { resolveWhatsAppConfig, sendNotification } from "../_shared/whatsapp.ts";
+import { computePartnerPay } from "../_shared/partnerPay.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -369,74 +370,53 @@ serve(async (req: Request): Promise<Response> => {
       const startIso = new Date(Date.UTC(y, m - 1, 1, 3)).toISOString();
       const endIso = new Date(Date.UTC(y, m, 1, 3)).toISOString();
       const lastDay = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+      const { data: cov, error: covErr } = await db.from("day_offs")
+        .select("date, cover_location_id, substitute_id, rotation_plans!inner(status)")
+        .eq("partner_id", partner.id).eq("rotation_plans.status", "published")
+        .gte("date", `${month}-01`).lte("date", lastDay);
+      if (covErr) { console.error("punches coverages:", covErr); return json({ error: "Não foi possível carregar os pontos." }, 500); }
       const allIds = (staffRows || []).map((e: any) => e.id);
-      const { data: recs } = allIds.length
-        ? await db.from("clock_records").select("employee_id, type, timestamp, location_id")
-          .in("employee_id", allIds).gte("timestamp", startIso).lt("timestamp", endIso).order("timestamp")
-        : { data: [] as any[] };
-      const locIds = [...new Set((recs || []).map((r: any) => r.location_id).filter(Boolean))];
-      const [{ data: locs }, { data: hols }, { data: cfg }] = await Promise.all([
-        locIds.length ? db.from("locations").select("id, name, cover_end_time").in("id", locIds) : Promise.resolve({ data: [] as any[] }),
+      const [{ data: recs }, { data: locs }, { data: hols }, { data: cfg }] = await Promise.all([
+        allIds.length
+          ? db.from("clock_records").select("employee_id, type, timestamp, location_id")
+            .in("employee_id", allIds).gte("timestamp", startIso).lt("timestamp", endIso).order("timestamp")
+          : Promise.resolve({ data: [] as any[] }),
+        db.from("locations").select("id, name, cover_end_time").eq("company_id", partner.company_id),
         db.from("holidays").select("date, name").eq("company_id", partner.company_id).gte("date", `${month}-01`).lte("date", lastDay),
         db.from("overtime_config").select("tolerance_minutes").eq("company_id", partner.company_id).maybeSingle(),
       ]);
-      const locById = new Map((locs || []).map((l: any) => [l.id, l]));
-      const holiday = new Map((hols || []).map((h: any) => [h.date, h.name]));
-      const tol = Number((cfg as any)?.tolerance_minutes ?? 15);
-      const spDay = (iso: string) => new Date(new Date(iso).getTime() - 3 * 3600000).toISOString().slice(0, 10);
-      const spMin = (iso: string) => { const d = new Date(new Date(iso).getTime() - 3 * 3600000); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
-      const hhmm = (iso?: string) => { if (!iso) return null; const v = spMin(iso); return `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}`; };
+      const hhmm = (iso?: string) => iso ? new Date(new Date(iso).getTime() - 3 * 3600000).toISOString().slice(11, 16) : null;
       const nameAll = (id: string) => {
         const e = (staffRows || []).find((x: any) => x.id === id);
         return (e && nameByUser.get(e.user_id)) || "Folguista";
       };
-      const groups = new Map<string, any[]>();
-      for (const r of recs || []) {
-        const k = `${r.employee_id}|${spDay(r.timestamp)}`;
-        if (!groups.has(k)) groups.set(k, []);
-        groups.get(k)!.push(r);
-      }
-      const days: any[] = [];
-      for (const [k, list] of groups) {
-        const [employeeId, date] = k.split("|");
-        const entry = list.find((r: any) => r.type === "entry");
-        const exit = [...list].reverse().find((r: any) => r.type === "exit");
-        const loc: any = locById.get(entry?.location_id || exit?.location_id || list[0].location_id) || {};
-        let extra = 0;
-        if (exit && loc.cover_end_time) {
-          const [eh, em] = String(loc.cover_end_time).split(":").map(Number);
-          let out = spMin(exit.timestamp);
-          if (entry && out < spMin(entry.timestamp)) out += 1440;
-          const raw = Math.max(0, out - (eh * 60 + em));
-          extra = Math.floor(raw / 60) + (raw % 60 > 0 && raw % 60 >= 60 - tol ? 1 : 0);
-        }
-        days.push({
-          date, employee: nameAll(employeeId), location: loc.name ?? "—",
-          entry: hhmm(entry?.timestamp), exit: hhmm(exit?.timestamp),
-          holiday: holiday.get(date) ?? null, complete: !!entry && !!exit,
-          ...(perms.sees_overtime ? { extra_hours: extra } : {}), _extra: extra,
-        });
-      }
-      days.sort((a, b) => a.date.localeCompare(b.date) || a.employee.localeCompare(b.employee));
-      const complete = days.filter((d) => d.complete);
-      const holidayDays = complete.filter((d) => d.holiday).length;
-      const extraHours = complete.reduce((t, d) => t + d._extra, 0);
+      // Mesma conta da tela da empresa: só dia escalado e com ponto batido.
+      const pay = computePartnerPay({
+        punches: recs || [],
+        coverages: (cov || []).map((c: any) => ({ date: c.date, location_id: c.cover_location_id, substitute_id: c.substitute_id })),
+        locations: locs || [],
+        holidays: new Map((hols || []).map((h: any) => [h.date, h.name])),
+        rates: partner,
+        toleranceMinutes: Number((cfg as any)?.tolerance_minutes ?? 15),
+        today: new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10),
+      });
+      const t = pay.totals;
       const out: Record<string, unknown> = {
         month, perms,
-        days: days.map(({ _extra, ...d }) => d),
-        totals: { days: complete.length, holiday_days: holidayDays, ...(perms.sees_overtime ? { extra_hours: extraHours } : {}) },
+        days: pay.days.map((d) => ({
+          date: d.date, employee: nameAll(d.employeeId), location: d.location,
+          entry: hhmm(d.entry), exit: hhmm(d.exit), holiday: d.holiday ?? null,
+          complete: !!d.entry && !!d.exit, working_now: d.workingNow, counts: d.counts,
+          ...(perms.sees_overtime ? { extra_hours: d.extraHours } : {}),
+        })),
+        totals: { days: t.days, holiday_days: t.holidayDays, ...(perms.sees_overtime ? { extra_hours: t.extraHours } : {}) },
       };
       if (perms.sees_values) {
         const n = (v: unknown) => Number(v || 0);
-        const normal = complete.length - holidayDays;
-        const base = partner.pay_mode === "mensal" ? n(partner.monthly_rate) : normal * n(partner.daily_rate);
-        const holidayValue = holidayDays * n(partner.holiday_rate);
-        const overtimeValue = extraHours * n(partner.overtime_hour_rate);
         out.values = {
           pay_mode: partner.pay_mode, daily_rate: n(partner.daily_rate), monthly_rate: n(partner.monthly_rate),
           overtime_hour_rate: n(partner.overtime_hour_rate), holiday_rate: n(partner.holiday_rate),
-          normal_days: normal, base, holiday_value: holidayValue, overtime_value: overtimeValue,
-          total: base + holidayValue + overtimeValue,
+          normal_days: t.normalDays, base: t.base, holiday_value: t.holidayValue, overtime_value: t.overtimeValue, total: t.total,
         };
       }
       return json(out);

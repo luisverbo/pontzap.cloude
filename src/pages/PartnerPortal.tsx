@@ -21,7 +21,7 @@ interface Slot { id: string; date: string; guardian?: string; guardian_off?: num
 interface Plan { id: string; month: string; month_label: string; status: string; editable: boolean; partner_note: string | null; slots: Slot[] }
 interface Perms { can_add_staff: boolean; sees_overtime: boolean; sees_values: boolean }
 interface Data { partner_name: string; company_name: string | null; company_phone: string | null; owner_mode?: boolean; perms?: Perms; staff: { id: string; name: string }[]; plans: Plan[] }
-interface PunchDay { date: string; employee: string; location: string; entry: string | null; exit: string | null; holiday: string | null; complete: boolean; extra_hours?: number }
+interface PunchDay { date: string; employee: string; location: string; entry: string | null; exit: string | null; holiday: string | null; complete: boolean; working_now?: boolean; counts?: boolean; extra_hours?: number }
 interface Punches {
   month: string; days: PunchDay[];
   totals: { days: number; holiday_days: number; extra_hours?: number };
@@ -351,7 +351,8 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                         <p className="text-xs text-muted-foreground">
                           {d.location}
                           {d.holiday ? ` · Feriado: ${d.holiday}` : ''}
-                          {!d.complete ? ' · batida incompleta' : ''}
+                          {d.working_now ? ' · trabalhando agora' : !d.complete ? ' · batida incompleta' : ''}
+                          {d.counts === false ? ' · fora da escala da empresa (não conta)' : ''}
                           {d.extra_hours ? ` · ${d.extra_hours}h extra` : ''}
                         </p>
                       </div>
