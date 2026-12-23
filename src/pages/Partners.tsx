@@ -18,7 +18,7 @@ import { getCompanyScope, NO_COMPANY_ID } from '@/lib/companyScope';
 import { brl, type PartnerRates } from '@/lib/partnerReport';
 import { PartnerPayPanel } from '@/components/partners/PartnerPayPanel';
 import { toast } from 'sonner';
-import { Handshake, Plus, Pencil, Link2, Copy, KeyRound, Users, Clock, Loader2, MessageCircle } from 'lucide-react';
+import { Handshake, Plus, Pencil, Link2, Copy, KeyRound, Users, Clock, Loader2, MessageCircle, Trash2, Star } from 'lucide-react';
 
 interface Partner extends PartnerRates {
   id: string;
@@ -42,6 +42,7 @@ const EMPTY = {
   pay_mode: 'diaria' as 'diaria' | 'mensal', daily_rate: '', monthly_rate: '', overtime_hour_rate: '', holiday_rate: '',
   owner_employee_id: '', owner_can_add_staff: false, owner_sees_overtime: false, owner_sees_values: false,
   covered_all: true, covered: [] as string[],
+  special: [] as { date: string; name: string; value: string }[],
 };
 const num = (v: string) => (v.trim() === '' ? null : Number(v.replace(/\./g, '').replace(',', '.')));
 const show = (v: number | null) => (v == null ? '' : String(v).replace('.', ','));
@@ -100,11 +101,19 @@ export default function Partners() {
       owner_employee_id: p.owner_employee_id || '', owner_can_add_staff: !!p.owner_can_add_staff,
       owner_sees_overtime: !!p.owner_sees_overtime, owner_sees_values: !!p.owner_sees_values,
       covered_all: !Array.isArray(p.covered_guardian_ids), covered: p.covered_guardian_ids || [],
+      special: (Array.isArray(p.special_days) ? p.special_days : [])
+        .map((d) => ({ date: d.date, name: d.name || '', value: show(d.value == null ? null : Number(d.value)) })),
     });
   };
 
   const saveForm = async () => {
     if (!form.name.trim()) { toast.error('Informe o nome da empresa.'); return; }
+    const special = form.special.filter((d) => d.date || d.name.trim() || d.value.trim());
+    if (special.some((d) => !d.date)) { toast.error('Escolha a data de cada feriado especial.'); return; }
+    if (new Set(special.map((d) => d.date)).size !== special.length) { toast.error('Há dois feriados especiais na mesma data.'); return; }
+    if (special.some((d) => { const v = num(d.value); return v == null || Number.isNaN(v) || v < 0; })) {
+      toast.error('Informe o valor de cada feriado especial.'); return;
+    }
     setBusy('form');
     try {
       const payload: any = {
@@ -115,6 +124,9 @@ export default function Partners() {
         owner_employee_id: form.owner_employee_id || null, owner_can_add_staff: form.owner_can_add_staff,
         owner_sees_overtime: form.owner_sees_overtime, owner_sees_values: form.owner_sees_values,
         covered_guardian_ids: form.covered_all ? null : form.covered,
+        special_days: special
+          .map((d) => ({ date: d.date, name: d.name.trim() || 'Feriado especial', value: num(d.value) }))
+          .sort((a, b) => a.date.localeCompare(b.date)),
       };
       const taken = partners.find((x) => form.owner_employee_id && x.owner_employee_id === form.owner_employee_id
         && (editing === 'new' || x.id !== (editing as Partner)?.id));
@@ -291,7 +303,10 @@ export default function Partners() {
                     <div className="flex flex-wrap gap-1.5 text-xs">
                       <Badge variant="outline">{p.pay_mode === 'mensal' ? `Mensal ${p.monthly_rate != null ? brl(Number(p.monthly_rate)) : '—'}` : `Diária ${p.daily_rate != null ? brl(Number(p.daily_rate)) : '—'}`}</Badge>
                       <Badge variant="outline">Hora extra {p.overtime_hour_rate != null ? brl(Number(p.overtime_hour_rate)) : '—'}</Badge>
-                      <Badge variant="outline">Feriado {p.holiday_rate != null ? brl(Number(p.holiday_rate)) : '—'}</Badge>
+                      <Badge variant="outline">Feriado {p.holiday_rate != null ? `+${brl(Number(p.holiday_rate))}` : '—'}</Badge>
+                      {Array.isArray(p.special_days) && p.special_days.length > 0 && (
+                        <Badge variant="outline">{p.special_days.length} feriado(s) especial(is)</Badge>
+                      )}
                       <Badge variant={staff.length ? 'info' : 'warning'}>{staff.length} folguista(s)</Badge>
                       {p.owner_employee_id
                         ? <Badge variant="success">Dono no app: {(employees || []).find((e: any) => e.id === p.owner_employee_id)?.profile?.name?.split(' ')[0] || '—'}</Badge>
@@ -367,13 +382,56 @@ export default function Partners() {
                   <Input inputMode="decimal" value={form.monthly_rate} onChange={(e) => setForm({ ...form, monthly_rate: e.target.value })} placeholder="3000,00" /></div>
                 <div className="space-y-1.5"><Label>Hora extra (R$/hora)</Label>
                   <Input inputMode="decimal" value={form.overtime_hour_rate} onChange={(e) => setForm({ ...form, overtime_hour_rate: e.target.value })} placeholder="25,00" /></div>
-                <div className="space-y-1.5"><Label>Dia de feriado (R$)</Label>
-                  <Input inputMode="decimal" value={form.holiday_rate} onChange={(e) => setForm({ ...form, holiday_rate: e.target.value })} placeholder="250,00" /></div>
+                <div className="space-y-1.5"><Label>Adicional no feriado (R$)</Label>
+                  <Input inputMode="decimal" value={form.holiday_rate} onChange={(e) => setForm({ ...form, holiday_rate: e.target.value })} placeholder="100,00" /></div>
               </div>
               <p className="text-xs text-muted-foreground">
-                Pode preencher diária e mensal: a conta usa a forma escolhida acima. Dia trabalhado em feriado é pago pelo valor de feriado
-                {form.pay_mode === 'diaria' ? ' (no lugar da diária)' : ' (a mais, além do mensal)'}.
+                Pode preencher diária e mensal: a conta usa a forma escolhida acima. Dia trabalhado em feriado paga
+                {form.pay_mode === 'diaria' ? ' a diária mais o adicional' : ' o adicional a mais, além do mensal'}
+                {form.pay_mode === 'diaria' && num(form.daily_rate) != null && num(form.holiday_rate) != null
+                  ? ` (${brl(Number(num(form.daily_rate)) + Number(num(form.holiday_rate)))} no dia)`
+                  : ''}.
               </p>
+            </div>
+            <div className="rounded-md border p-3 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-medium flex items-center gap-1.5"><Star className="h-4 w-4" />Feriados especiais</p>
+                <Button type="button" size="sm" variant="outline"
+                  onClick={() => setForm({ ...form, special: [...form.special, { date: '', name: '', value: '' }] })}>
+                  <Plus className="h-4 w-4 mr-1" />Adicionar
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Natal, Ano Novo, Carnaval ou qualquer dia especial. Se alguém da parceira trabalhar nessa data, paga
+                {form.pay_mode === 'diaria' ? ' a diária mais o valor que você colocar aqui' : ' o valor que você colocar aqui, além do mensal'}
+                , no lugar do adicional de feriado comum.
+              </p>
+              {form.special.length === 0 ? (
+                <p className="text-xs text-muted-foreground italic">Nenhum feriado especial.</p>
+              ) : form.special.map((d, i) => {
+                const set = (patch: Partial<typeof d>) =>
+                  setForm({ ...form, special: form.special.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+                const v = num(d.value);
+                const day = num(form.daily_rate);
+                return (
+                  <div key={i} className="space-y-1">
+                    <div className="grid grid-cols-[1fr_1fr_6rem_auto] gap-1.5 items-center">
+                      <Input type="date" value={d.date} onChange={(e) => set({ date: e.target.value })} aria-label="Data" />
+                      <Input value={d.name} onChange={(e) => set({ name: e.target.value })} placeholder="Ex: Natal" aria-label="Nome" />
+                      <Input inputMode="decimal" value={d.value} onChange={(e) => set({ value: e.target.value })} placeholder="200,00" aria-label="Valor a mais (R$)" />
+                      <Button type="button" size="icon" variant="ghost" className="text-destructive"
+                        onClick={() => setForm({ ...form, special: form.special.filter((_, j) => j !== i) })} aria-label="Remover">
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                    {form.pay_mode === 'diaria' && day != null && v != null && !Number.isNaN(v) && (
+                      <p className="text-xs text-muted-foreground pl-1">
+                        {brl(day)} de diária + {brl(v)} = {brl(day + v)} no dia
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
             <div className="rounded-md border p-3 space-y-3">
               <p className="text-sm font-medium">Painel do dono no aplicativo</p>

@@ -110,8 +110,8 @@ export function PartnerPayPanel({ partner, employees, locations, companyId }: {
             {[
               partner.pay_mode === 'mensal'
                 ? `${plural(t.days, 'dia trabalhado', 'dias trabalhados')} · valor do mês ${brl(t.base)}`
-                : `${plural(t.normalDays, 'diária', 'diárias')} × ${brl(Number(partner.daily_rate || 0))} = ${brl(t.base)}`,
-              t.holidayDays ? `${plural(t.holidayDays, 'feriado', 'feriados')} = ${brl(t.holidayValue)}` : '',
+                : `${plural(t.days, 'diária', 'diárias')} × ${brl(Number(partner.daily_rate || 0))} = ${brl(t.base)}`,
+              t.holidayDays ? `adicional de ${plural(t.holidayDays, 'feriado', 'feriados')} = ${brl(t.holidayValue)}` : '',
               t.extraHours ? `${t.extraHours}h extra = ${brl(t.overtimeValue)}` : '',
             ].filter(Boolean).join(' + ')}
           </p>
@@ -142,7 +142,7 @@ export function PartnerPayPanel({ partner, employees, locations, companyId }: {
                   <td className="py-1.5 px-3 text-xs">
                     {d.workingNow && <span className="text-emerald-700 dark:text-emerald-300 font-medium">trabalhando agora</span>}
                     {d.missingExit && <span className="text-amber-700 dark:text-amber-300">faltou bater a saída</span>}
-                    {[d.holiday && `feriado: ${d.holiday}`, d.extraHours && `${d.extraHours}h extra`, d.covers > 1 && `cobriu ${d.covers} folgas`, d.noEndTime && 'hora extra não calculada: condomínio sem horário']
+                    {[d.holiday && `feriado: ${d.holiday}${d.counts ? ` (+${brl(d.holidayExtra)})` : ''}`, d.extraHours && `${d.extraHours}h extra`, d.covers > 1 && `cobriu ${d.covers} folgas`, d.noEndTime && 'hora extra não calculada: condomínio sem horário']
                       .filter(Boolean).map((x) => <span key={String(x)} className="block text-muted-foreground">{x}</span>)}
                   </td>
                 </tr>

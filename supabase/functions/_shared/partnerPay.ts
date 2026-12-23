@@ -11,6 +11,11 @@
  * É uma diária por pessoa por dia. Hora extra: horas cheias depois do fim do
  * horário de cobertura do condomínio, com tolerância.
  *
+ * Feriado: o dia trabalhado paga a diária MAIS o adicional de feriado
+ * (holiday_rate). Feriado especial (special_days da parceira, ex.: Natal,
+ * Ano Novo, Carnaval) paga a diária mais o valor definido para aquela data,
+ * no lugar do adicional comum. No mensal, o adicional vem além do mês.
+ *
  * Sem imports: roda igual no navegador e no Deno.
  */
 
@@ -20,7 +25,10 @@ export interface PayRates {
   monthly_rate: number | string | null;
   overtime_hour_rate: number | string | null;
   holiday_rate: number | string | null;
+  special_days?: SpecialDay[] | null;
 }
+/** Dia especial da parceira: valor a mais, além da diária, só naquela data. */
+export interface SpecialDay { date: string; name: string; value: number | string | null }
 export interface PayPunch { employee_id: string; type: string; timestamp: string; location_id: string | null }
 export interface PayCoverage { date: string; location_id: string | null; substitute_id: string | null }
 export interface PayLocation { id: string; name: string; cover_end_time?: string | null }
@@ -32,6 +40,8 @@ export interface PayDay {
   entry?: string;
   exit?: string;
   holiday?: string;
+  special?: boolean;        // feriado especial da parceira
+  holidayExtra: number;     // valor a mais pelo feriado (0 se não for feriado)
   counts: boolean;          // entra na conta
   covers: number;           // quantas folgas da parceira ele cobriu no dia
   workingNow: boolean;      // hoje, sem saída ainda
@@ -47,7 +57,7 @@ export interface PayResult {
   unworked: UnworkedCoverage[];   // escalado até hoje, sem ponto
   upcoming: number;               // coberturas que ainda vão acontecer
   totals: {
-    days: number; holidayDays: number; normalDays: number; extraHours: number;
+    days: number; holidayDays: number; specialDays: number; normalDays: number; extraHours: number;
     base: number; holidayValue: number; overtimeValue: number; total: number;
   };
 }
@@ -68,6 +78,12 @@ export function computePartnerPay(input: {
   const { punches, coverages, holidays, rates, today } = input;
   const tol = input.toleranceMinutes ?? 15;
   const loc = new Map(input.locations.map((l) => [l.id, l]));
+  const n = (v: unknown) => Number(v || 0);
+  const special = new Map(
+    (Array.isArray(rates.special_days) ? rates.special_days : [])
+      .filter((s) => s && /^\d{4}-\d{2}-\d{2}$/.test(String(s.date)))
+      .map((s) => [String(s.date), s] as const),
+  );
 
   const groups = new Map<string, PayPunch[]>();
   for (const p of [...punches].sort((a, b) => a.timestamp.localeCompare(b.timestamp))) {
@@ -119,9 +135,12 @@ export function computePartnerPay(input: {
       const rest = raw % 60;
       extraHours = Math.floor(raw / 60) + (rest > 0 && rest >= 60 - tol ? 1 : 0);
     }
+    const sp = special.get(w.date);
+    const holiday = sp ? (String(sp.name || "").trim() || "Feriado especial") : holidays.get(w.date);
+    const holidayExtra = !counts ? 0 : sp ? n(sp.value) : holiday ? n(rates.holiday_rate) : 0;
     return {
       date: w.date, employeeId: w.employeeId, location: l?.name?.trim() || "—",
-      entry: entry?.timestamp, exit: exit?.timestamp, holiday: holidays.get(w.date),
+      entry: entry?.timestamp, exit: exit?.timestamp, holiday, special: !!sp, holidayExtra,
       counts, covers: w.covers,
       workingNow: !exit && w.date === today,
       missingExit: !exit && w.date < today,
@@ -132,12 +151,13 @@ export function computePartnerPay(input: {
 
   const paid = days.filter((d) => d.counts);
   const holidayDays = paid.filter((d) => d.holiday).length;
+  const specialDays = paid.filter((d) => d.special).length;
   const normalDays = paid.length - holidayDays;
   const extraHours = paid.reduce((t, d) => t + d.extraHours, 0);
-  const n = (v: unknown) => Number(v || 0);
   // Mensal: ninguém trabalhou no mês → nada a pagar.
-  const base = rates.pay_mode === "mensal" ? (paid.length ? n(rates.monthly_rate) : 0) : normalDays * n(rates.daily_rate);
-  const holidayValue = holidayDays * n(rates.holiday_rate);
+  // Diária: todo dia trabalhado paga a diária, feriado ou não.
+  const base = rates.pay_mode === "mensal" ? (paid.length ? n(rates.monthly_rate) : 0) : paid.length * n(rates.daily_rate);
+  const holidayValue = paid.reduce((t, d) => t + d.holidayExtra, 0);
   const overtimeValue = extraHours * n(rates.overtime_hour_rate);
 
   return {
@@ -147,6 +167,6 @@ export function computePartnerPay(input: {
       employeeId: c.substitute_id, isToday: c.date === today,
     })).sort((a, b) => a.date.localeCompare(b.date)),
     upcoming: open.filter((c) => !c.done && c.date > today).length,
-    totals: { days: paid.length, holidayDays, normalDays, extraHours, base, holidayValue, overtimeValue, total: base + holidayValue + overtimeValue },
+    totals: { days: paid.length, holidayDays, specialDays, normalDays, extraHours, base, holidayValue, overtimeValue, total: base + holidayValue + overtimeValue },
   };
 }

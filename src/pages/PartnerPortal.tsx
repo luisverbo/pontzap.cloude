@@ -25,7 +25,7 @@ interface PunchDay { date: string; employee: string; location: string; entry: st
 interface Punches {
   month: string; days: PunchDay[];
   totals: { days: number; holiday_days: number; extra_hours?: number };
-  values?: { pay_mode: string; daily_rate: number; monthly_rate: number; overtime_hour_rate: number; holiday_rate: number; normal_days: number; base: number; holiday_value: number; overtime_value: number; total: number };
+  values?: { pay_mode: string; daily_rate: number; monthly_rate: number; overtime_hour_rate: number; holiday_rate: number; normal_days: number; special_days?: number; base: number; holiday_value: number; overtime_value: number; total: number };
 }
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
@@ -332,7 +332,7 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                 {punches.values && (
                   <div className="rounded-md border p-3 text-sm space-y-1">
                     <div className="flex justify-between"><span>{punches.values.pay_mode === 'mensal' ? 'Valor do mês' : `${punches.values.normal_days} diária(s) × ${brl(punches.values.daily_rate)}`}</span><span>{brl(punches.values.base)}</span></div>
-                    <div className="flex justify-between"><span>{punches.totals.holiday_days} feriado(s) × {brl(punches.values.holiday_rate)}</span><span>{brl(punches.values.holiday_value)}</span></div>
+                    <div className="flex justify-between"><span>{punches.values.special_days ? `Adicional de ${punches.totals.holiday_days} feriado(s)` : `${punches.totals.holiday_days} feriado(s) × ${brl(punches.values.holiday_rate)} a mais`}</span><span>{brl(punches.values.holiday_value)}</span></div>
                     <div className="flex justify-between"><span>Horas extras × {brl(punches.values.overtime_hour_rate)}</span><span>{brl(punches.values.overtime_value)}</span></div>
                     <p className="text-xs text-muted-foreground pt-1">Prévia pelo ponto batido. O valor final é o que a empresa fechar.</p>
                   </div>

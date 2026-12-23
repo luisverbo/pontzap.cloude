@@ -416,7 +416,8 @@ serve(async (req: Request): Promise<Response> => {
         out.values = {
           pay_mode: partner.pay_mode, daily_rate: n(partner.daily_rate), monthly_rate: n(partner.monthly_rate),
           overtime_hour_rate: n(partner.overtime_hour_rate), holiday_rate: n(partner.holiday_rate),
-          normal_days: t.normalDays, base: t.base, holiday_value: t.holidayValue, overtime_value: t.overtimeValue, total: t.total,
+          // Diárias pagas: todo dia trabalhado, feriado incluído (o feriado soma o adicional).
+          normal_days: t.days, special_days: t.specialDays, base: t.base, holiday_value: t.holidayValue, overtime_value: t.overtimeValue, total: t.total,
         };
       }
       return json(out);
