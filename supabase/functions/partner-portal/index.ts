@@ -12,7 +12,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { resolveWhatsAppConfig, sendNotification } from "../_shared/whatsapp.ts";
-import { computePartnerPay } from "../_shared/partnerPay.ts";
+import { computePartnerPay, shiftLabel } from "../_shared/partnerPay.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -381,7 +381,7 @@ serve(async (req: Request): Promise<Response> => {
           ? db.from("clock_records").select("employee_id, type, timestamp, location_id")
             .in("employee_id", allIds).gte("timestamp", startIso).lt("timestamp", endIso).order("timestamp")
           : Promise.resolve({ data: [] as any[] }),
-        db.from("locations").select("id, name, cover_end_time").eq("company_id", partner.company_id),
+        db.from("locations").select("id, name, cover_shifts, cover_start_time, cover_end_time").eq("company_id", partner.company_id),
         db.from("holidays").select("date, name").eq("company_id", partner.company_id).gte("date", `${month}-01`).lte("date", lastDay),
         db.from("overtime_config").select("tolerance_minutes").eq("company_id", partner.company_id).maybeSingle(),
       ]);
@@ -488,7 +488,7 @@ serve(async (req: Request): Promise<Response> => {
       : { data: [] as any[] };
     const locIds = [...new Set((offs || []).map((o: any) => o.cover_location_id).filter(Boolean))];
     const { data: locs } = locIds.length
-      ? await db.from("locations").select("id, name, cover_start_time, cover_end_time").in("id", locIds)
+      ? await db.from("locations").select("id, name, cover_shifts, cover_start_time, cover_end_time").in("id", locIds)
       : { data: [] as any[] };
     const locById = new Map((locs || []).map((l: any) => [l.id, l]));
     const gIds = [...new Set((offs || []).map((o: any) => o.employee_id))];
@@ -521,6 +521,7 @@ serve(async (req: Request): Promise<Response> => {
           location: l.name ?? "Condomínio",
           start: l.cover_start_time ? String(l.cover_start_time).slice(0, 5) : null,
           end: l.cover_end_time ? String(l.cover_end_time).slice(0, 5) : null,
+          hours: shiftLabel(l) || null,
           employee_id: o.substitute_id,
           employee_name: staffName(o.substitute_id),
         };

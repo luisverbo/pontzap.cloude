@@ -17,8 +17,9 @@ import { useLocations } from '@/hooks/useLocations';
 import { getCompanyScope, NO_COMPANY_ID } from '@/lib/companyScope';
 import { brl, type PartnerRates } from '@/lib/partnerReport';
 import { PartnerPayPanel } from '@/components/partners/PartnerPayPanel';
+import { OvertimeHoursCard } from '@/components/partners/OvertimeHoursCard';
 import { toast } from 'sonner';
-import { Handshake, Plus, Pencil, Link2, Copy, KeyRound, Users, Clock, Loader2, MessageCircle, Trash2, Star } from 'lucide-react';
+import { Handshake, Plus, Pencil, Link2, Copy, KeyRound, Users, Loader2, MessageCircle, Trash2, Star } from 'lucide-react';
 
 interface Partner extends PartnerRates {
   id: string;
@@ -67,8 +68,6 @@ export default function Partners() {
   const [staffSel, setStaffSel] = useState<Set<string>>(new Set());
   const [pinFor, setPinFor] = useState<Partner | null>(null);
   const [pin, setPin] = useState('');
-  const [hoursOpen, setHoursOpen] = useState(false);
-  const [hours, setHours] = useState<Record<string, { start: string; end: string }>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -218,39 +217,7 @@ export default function Partners() {
     return `https://wa.me/${(p.whatsapp || '').replace(/\D/g, '').replace(/^(?!55)/, '55')}?text=${encodeURIComponent(text)}`;
   };
 
-  // ----------------------------------------------------------- horário por condomínio
-  const openHours = () => {
-    setHours(Object.fromEntries((locations || []).map((l: any) => [l.id, {
-      start: l.cover_start_time ? String(l.cover_start_time).slice(0, 5) : '',
-      end: l.cover_end_time ? String(l.cover_end_time).slice(0, 5) : '',
-    }])));
-    setHoursOpen(true);
-  };
-  const saveHours = async () => {
-    setBusy('hours');
-    try {
-      for (const l of locations || []) {
-        const h = hours[l.id];
-        if (!h) continue;
-        const curS = l.cover_start_time ? String(l.cover_start_time).slice(0, 5) : '';
-        const curE = l.cover_end_time ? String(l.cover_end_time).slice(0, 5) : '';
-        if (h.start === curS && h.end === curE) continue;
-        const { error } = await supabase.from('locations')
-          .update({ cover_start_time: h.start || null, cover_end_time: h.end || null } as any).eq('id', l.id);
-        if (error) throw error;
-      }
-      toast.success('Horários salvos.');
-      setHoursOpen(false);
-      await refetchLocations?.();
-    } catch (e: any) {
-      toast.error(`Erro: ${e?.message || 'desconhecido'}`);
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const candidates = (employees || []).filter((e: any) => e.is_active && (!e.partner_id || e.partner_id === staffFor?.id));
-  const locsWithoutEnd = (locations || []).filter((l: any) => !l.cover_end_time).length;
 
   return (
     <MainLayout>
@@ -261,21 +228,11 @@ export default function Partners() {
           description="Empresas contratadas para cobrir folgas: folguistas, valores, acesso do dono e pagamento"
           actions={
             <div className="flex gap-2 flex-wrap">
-              <Button variant="outline" onClick={openHours}><Clock className="h-4 w-4 mr-2" />Horário por condomínio</Button>
               <Button onClick={() => openForm('new')}><Plus className="h-4 w-4 mr-2" />Nova parceira</Button>
             </div>
           }
         />
         <MasterCompanyNotice />
-
-        {locsWithoutEnd > 0 && (
-          <Card className="border-warning/40 bg-warning/5">
-            <CardContent className="p-3 text-sm">
-              {locsWithoutEnd} condomínio(s) sem horário de cobertura definido — sem ele a hora extra não é calculada.{' '}
-              <button type="button" className="text-primary underline" onClick={openHours}>Definir agora</button>
-            </CardContent>
-          </Card>
-        )}
 
         {loading || employeesLoading ? (
           <Skeleton className="h-40 w-full rounded-lg" />
@@ -334,6 +291,10 @@ export default function Partners() {
               );
             })}
           </div>
+        )}
+
+        {!loading && partners.length > 0 && (locations || []).length > 0 && (
+          <OvertimeHoursCard locations={locations} employees={employees || []} onSaved={() => refetchLocations?.()} />
         )}
 
         <Card className="border-primary/30 bg-primary/5">
@@ -526,32 +487,6 @@ export default function Partners() {
               {busy === 'pin' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Salvar PIN
             </Button>
           </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* Horário por condomínio */}
-      <Dialog open={hoursOpen} onOpenChange={setHoursOpen}>
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
-          <DialogHeader><DialogTitle>Horário da cobertura por condomínio</DialogTitle></DialogHeader>
-          <p className="text-xs text-muted-foreground">
-            Até que horas é o horário normal do folguista em cada condomínio. <strong>Passou do fim = hora extra</strong> da parceira
-            (conta hora cheia, com a mesma tolerância das horas extras: 45 min já vira 1h). O folguista também vê esse horário na escala.
-          </p>
-          <div className="space-y-2">
-            {(locations || []).map((l: any) => (
-              <div key={l.id} className="flex items-center gap-2">
-                <span className="text-sm flex-1 truncate">{l.name}</span>
-                <Input type="time" className="w-28 h-9" value={hours[l.id]?.start || ''}
-                  onChange={(e) => setHours({ ...hours, [l.id]: { ...(hours[l.id] || { start: '', end: '' }), start: e.target.value } })} />
-                <span className="text-xs text-muted-foreground">até</span>
-                <Input type="time" className="w-28 h-9" value={hours[l.id]?.end || ''}
-                  onChange={(e) => setHours({ ...hours, [l.id]: { ...(hours[l.id] || { start: '', end: '' }), end: e.target.value } })} />
-              </div>
-            ))}
-          </div>
-          <Button className="w-full" onClick={saveHours} disabled={busy === 'hours'}>
-            {busy === 'hours' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Salvar horários
-          </Button>
         </DialogContent>
       </Dialog>
 

@@ -142,8 +142,9 @@ export function PartnerPayPanel({ partner, employees, locations, companyId }: {
                   <td className="py-1.5 px-3 text-xs">
                     {d.workingNow && <span className="text-emerald-700 dark:text-emerald-300 font-medium">trabalhando agora</span>}
                     {d.missingExit && <span className="text-amber-700 dark:text-amber-300">faltou bater a saída</span>}
-                    {[d.holiday && `feriado: ${d.holiday}${d.counts ? ` (+${brl(d.holidayExtra)})` : ''}`, d.extraHours && `${d.extraHours}h extra`, d.covers > 1 && `cobriu ${d.covers} folgas`, d.noEndTime && 'hora extra não calculada: condomínio sem horário']
+                    {[d.holiday && `feriado: ${d.holiday}${d.counts ? ` (+${brl(d.holidayExtra)})` : ''}`, d.extraHours && `${d.extraHours}h extra (+${brl(d.extraHours * Number(partner.overtime_hour_rate || 0))})`, d.covers > 1 && `cobriu ${d.covers} folgas`]
                       .filter(Boolean).map((x) => <span key={String(x)} className="block text-muted-foreground">{x}</span>)}
+                    {d.noEndTime && <a href="#hora-extra" className="block text-amber-700 dark:text-amber-300 underline">defina o horário para somar a hora extra</a>}
                   </td>
                 </tr>
               ))}

@@ -21,6 +21,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { resolveWhatsAppConfig, sendNotification } from "../_shared/whatsapp.ts";
+import { shiftLabel } from "../_shared/partnerPay.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -127,11 +128,11 @@ serve(async (req: Request): Promise<Response> => {
 
     const locIds = [...new Set((offs || []).map((o: any) => o.cover_location_id).filter(Boolean))];
     const { data: locs } = locIds.length
-      ? await db.from("locations").select("id, name, cover_start_time, cover_end_time").in("id", locIds)
+      ? await db.from("locations").select("id, name, cover_shifts, cover_start_time, cover_end_time").in("id", locIds)
       : { data: [] as any[] };
     const locName = new Map((locs || []).map((l: any) => [l.id, l.name]));
     const locHours = new Map((locs || []).map((l: any) => [l.id,
-      l.cover_start_time && l.cover_end_time ? ` ${String(l.cover_start_time).slice(0, 5)}–${String(l.cover_end_time).slice(0, 5)}` : ""]));
+      shiftLabel(l) ? ` ${shiftLabel(l)}` : ""]));
 
     const partnerIds = [...new Set((offs || []).map((o: any) => o.partner_id).filter(Boolean))] as string[];
     const { data: partnerRows } = partnerIds.length

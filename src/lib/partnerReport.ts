@@ -1,6 +1,6 @@
 /** Pagamento da empresa parceira. A regra mora em _shared/partnerPay.ts (a mesma do painel do dono). */
-export { computePartnerPay } from '../../supabase/functions/_shared/partnerPay';
-export type { PayResult, PayDay, PayCoverage, PayPunch, SpecialDay } from '../../supabase/functions/_shared/partnerPay';
+export { computePartnerPay, shiftsOf } from '../../supabase/functions/_shared/partnerPay';
+export type { CoverShift, PayResult, PayDay, PayCoverage, PayPunch, SpecialDay } from '../../supabase/functions/_shared/partnerPay';
 
 export interface PartnerRates {
   pay_mode: 'diaria' | 'mensal';

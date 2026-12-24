@@ -31,7 +31,25 @@ export interface PayRates {
 export interface SpecialDay { date: string; name: string; value: number | string | null }
 export interface PayPunch { employee_id: string; type: string; timestamp: string; location_id: string | null }
 export interface PayCoverage { date: string; location_id: string | null; substitute_id: string | null }
-export interface PayLocation { id: string; name: string; cover_end_time?: string | null }
+/** Turno normal da cobertura no condomínio. Passou do fim = hora extra. */
+export interface CoverShift { start: string; end: string }
+export interface PayLocation {
+  id: string; name: string;
+  cover_shifts?: CoverShift[] | null;
+  cover_start_time?: string | null;
+  cover_end_time?: string | null;
+}
+
+export function shiftsOf(l?: Omit<PayLocation, "id" | "name"> | null): CoverShift[] {
+  const list = Array.isArray(l?.cover_shifts) ? l!.cover_shifts.filter((s) => s?.end) : [];
+  if (list.length) return list.map((s) => ({ start: String(s.start || "").slice(0, 5), end: String(s.end).slice(0, 5) }));
+  return l?.cover_end_time
+    ? [{ start: String(l.cover_start_time || "").slice(0, 5), end: String(l.cover_end_time).slice(0, 5) }]
+    : [];
+}
+/** "08:00–14:30 ou 14:30–22:00" */
+export const shiftLabel = (l?: Omit<PayLocation, "id" | "name"> | null) =>
+  shiftsOf(l).filter((s) => s.start).map((s) => `${s.start}–${s.end}`).join(" ou ");
 
 export interface PayDay {
   date: string;
@@ -64,6 +82,15 @@ export interface PayResult {
 
 const spIso = (iso: string) => new Date(new Date(iso).getTime() - 3 * 3600000).toISOString();
 const spDay = (iso: string) => spIso(iso).slice(0, 10);
+const hm = (t: string) => { const [h, m] = t.split(":").map(Number); return h * 60 + (m || 0); };
+/** Fim do turno que vale para esta batida (null = condomínio sem horário). */
+function normalEnd(shifts: CoverShift[], inMin: number | null, outMin: number, covers: number): number | null {
+  if (!shifts.length) return null;
+  const ends = shifts.map((s) => hm(s.end));
+  if (covers > 1) return Math.max(...ends); // ficou o dia todo, um turno atrás do outro
+  const gap = (s: CoverShift) => inMin !== null && s.start ? Math.abs(inMin - hm(s.start)) : Math.abs(outMin - hm(s.end));
+  return hm(shifts.reduce((a, b) => (gap(b) < gap(a) ? b : a)).end);
+}
 const spMin = (iso: string) => { const t = spIso(iso); return Number(t.slice(11, 13)) * 60 + Number(t.slice(14, 16)); };
 
 export function computePartnerPay(input: {
@@ -127,11 +154,12 @@ export function computePartnerPay(input: {
     const counts = w.covers > 0;
     let raw = 0;
     let extraHours = 0;
-    if (counts && exit && l?.cover_end_time) {
-      const [eh, em] = String(l.cover_end_time).split(":").map(Number);
+    const shifts = shiftsOf(l);
+    if (counts && exit && shifts.length) {
+      const inMin = entry ? spMin(entry.timestamp) : null;
       let out = spMin(exit.timestamp);
-      if (entry && out < spMin(entry.timestamp)) out += 1440; // virou a meia-noite
-      raw = Math.max(0, out - (eh * 60 + (em || 0)));
+      if (inMin !== null && out < inMin) out += 1440; // virou a meia-noite
+      raw = Math.max(0, out - normalEnd(shifts, inMin, out, w.covers)!);
       const rest = raw % 60;
       extraHours = Math.floor(raw / 60) + (rest > 0 && rest >= 60 - tol ? 1 : 0);
     }
@@ -145,7 +173,7 @@ export function computePartnerPay(input: {
       workingNow: !exit && w.date === today,
       missingExit: !exit && w.date < today,
       extraHours, extraRawMinutes: raw,
-      noEndTime: counts && !!exit && !l?.cover_end_time,
+      noEndTime: counts && !!exit && !shifts.length,
     };
   }).sort((a, b) => a.date.localeCompare(b.date));
 

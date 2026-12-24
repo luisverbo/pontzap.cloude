@@ -17,7 +17,7 @@ import { solveRotation, weeksOfMonth } from '@/lib/rotationSolver';
  * escala em análise, escolhe o folguista de cada dia e confirma.
  */
 
-interface Slot { id: string; date: string; guardian?: string; guardian_off?: number[]; location: string; start: string | null; end: string | null; employee_id: string | null; employee_name: string | null }
+interface Slot { id: string; date: string; guardian?: string; guardian_off?: number[]; location: string; start: string | null; end: string | null; hours?: string | null; employee_id: string | null; employee_name: string | null }
 interface Plan { id: string; month: string; month_label: string; status: string; editable: boolean; partner_note: string | null; slots: Slot[] }
 interface Perms { can_add_staff: boolean; sees_overtime: boolean; sees_values: boolean }
 interface Data { partner_name: string; company_name: string | null; company_phone: string | null; owner_mode?: boolean; perms?: Perms; staff: { id: string; name: string }[]; plans: Plan[] }
@@ -73,7 +73,9 @@ async function downloadPlanPdf(plan: Plan, partnerName: string, companyName: str
     doc.setFontSize(9);
     doc.text(`${s.date.slice(8, 10)}/${s.date.slice(5, 7)}  ${WD_FULL[wd]}`, 16, y);
     doc.text(doc.splitTextToSize(s.location, 66)[0], 52, y);
-    doc.text(s.start && s.end ? `${s.start} às ${s.end}` : '—', 122, y);
+    if ((s.hours || '').length > 14) doc.setFontSize(6); // dois turnos
+    doc.text((s.hours || '—').replace(' ou ', ' / '), 122, y);
+    doc.setFontSize(9);
     doc.text(doc.splitTextToSize(s.employee_name || 'a definir', 44)[0], 150, y);
     y += 6.5;
   });
@@ -512,7 +514,7 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium">{dayLabel(s.date)} · {s.location}</p>
                         {s.guardian && <p className="text-xs text-muted-foreground">folga de {s.guardian}</p>}
-                        {s.start && s.end && <p className="text-xs text-muted-foreground flex items-center gap-1"><Clock className="h-3 w-3" />{s.start} às {s.end}</p>}
+                        {s.hours && <p className="text-xs text-muted-foreground flex items-center gap-1"><Clock className="h-3 w-3" />{s.hours}</p>}
                       </div>
                       {plan.editable && (
                         <Select value={s.date} onValueChange={(v) => move(s, v)} disabled={saving === s.id}>
