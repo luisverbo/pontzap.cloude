@@ -102,9 +102,9 @@ export function OvertimeHoursCard({ locations, employees, onSaved }: {
                 <div className="space-y-1.5">
                   {rows.map((s, i) => (
                     <div key={i} className="flex items-center gap-1.5">
-                      <Input type="time" aria-label={`Início em ${l.name.trim()}`} className="w-[6.5rem] h-9" value={s.start} onChange={(e) => change(l, i, { start: e.target.value })} />
+                      <Input type="time" aria-label={`Início em ${l.name.trim()}`} className="w-[7.75rem] px-2 h-9" value={s.start} onChange={(e) => change(l, i, { start: e.target.value })} />
                       <span className="text-xs text-muted-foreground">até</span>
-                      <Input type="time" aria-label={`Fim em ${l.name.trim()}`} className="w-[6.5rem] h-9 font-semibold" value={s.end} onChange={(e) => change(l, i, { end: e.target.value })} />
+                      <Input type="time" aria-label={`Fim em ${l.name.trim()}`} className="w-[7.75rem] px-2 h-9 font-semibold" value={s.end} onChange={(e) => change(l, i, { end: e.target.value })} />
                       {rows.length > 1 && (
                         <button type="button" aria-label="Tirar turno" className="p-1 text-muted-foreground hover:text-destructive"
                           onClick={() => setDraft({ ...draft, [l.id]: rows.filter((_, j) => j !== i) })}><X className="h-4 w-4" /></button>
