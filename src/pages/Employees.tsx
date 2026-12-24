@@ -39,6 +39,20 @@ import { getImpersonatedCompanyId } from '@/components/ImpersonationBar';
 import { MasterCompanyNotice } from '@/components/MasterCompanyNotice';
 import { PIX_KEY_TYPE_LABELS, type PixKeyType } from '@/hooks/useAdvances';
 
+/** Só dígitos com 55 na frente; null = vazio; undefined = incompleto. */
+const normalizePhone = (value: string): string | null | undefined => {
+  const d = value.replace(/\D/g, '').replace(/^0+/, '');
+  if (!d) return null;
+  if (d.length === 10 || d.length === 11) return `55${d}`;
+  if ((d.length === 12 || d.length === 13) && d.startsWith('55')) return d;
+  return undefined;
+};
+/** 5521999999999 → (21) 99999-9999 */
+const formatPhone = (value?: string | null): string => {
+  const n = normalizePhone(value || '');
+  return n ? `(${n.slice(2, 4)}) ${n.slice(4, -4)}-${n.slice(-4)}` : value || '';
+};
+
 export default function Employees() {
   const navigate = useNavigate();
   const { employees, loading, needsCompanySelection, updateEmployee, assignLocations, deleteEmployee, refetch } = useEmployees();
@@ -149,6 +163,8 @@ export default function Employees() {
     }
   };
 
+  const [editPhone, setEditPhone] = useState('');
+
   const openEditDialog = (employee: EmployeeWithProfile) => {
     setSelectedEmployee(employee);
     setEditForm({
@@ -164,6 +180,7 @@ export default function Employees() {
       pix_key_type: ((employee as any).pix_key_type ?? 'cpf') as PixKeyType,
       pix_key_owner_name: (employee as any).pix_key_owner_name ?? '',
     });
+    setEditPhone(formatPhone(employee.profile?.phone));
     setEditDialogOpen(true);
   };
 
@@ -215,8 +232,23 @@ export default function Employees() {
 
   const handleSaveEdit = async () => {
     if (!selectedEmployee) return;
+    const phone = normalizePhone(editPhone);
+    if (phone === undefined) {
+      toast.error('Telefone incompleto. Coloque o DDD e o número, ex.: (21) 99999-9999.');
+      return;
+    }
     setSaving(true);
     try {
+      // O telefone mora no perfil da pessoa, não no cadastro de funcionário.
+      if (phone !== normalizePhone(selectedEmployee.profile?.phone || '')) {
+        const { data, error } = await supabase.from('profiles')
+          .update({ phone }).eq('id', (selectedEmployee as any).user_id).select('id');
+        if (error || !data?.length) {
+          toast.error(`Não foi possível trocar o telefone${error ? `: ${error.message}` : '.'}`);
+          return;
+        }
+        toast.success(phone ? `Telefone trocado para ${formatPhone(phone)}.` : 'Telefone removido.');
+      }
       // Empty strings must become null (admission_date is a DATE column)
       const payload: any = {
         type: editForm.type,
@@ -594,7 +626,9 @@ export default function Employees() {
               </div>
               <div className="space-y-2">
                 <Label>Telefone (WhatsApp)</Label>
-                <Input value={selectedEmployee?.profile?.phone || 'Não informado'} disabled />
+                <Input type="tel" inputMode="tel" value={editPhone} placeholder="(21) 99999-9999"
+                  onChange={(e) => setEditPhone(e.target.value)} />
+                <p className="text-xs text-muted-foreground">É para este número que vão a escala e os avisos dele.</p>
               </div>
               <div className="space-y-2">
                 <Label>Tipo</Label>
