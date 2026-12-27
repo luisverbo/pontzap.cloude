@@ -23,9 +23,7 @@ const json = (body: unknown, status = 200) =>
 
 const MAX_ATTEMPTS = 5;
 const LOCK_MINUTES = 15;
-const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
-  "agosto", "setembro", "outubro", "novembro", "dezembro"];
-const monthLabel = (m: string) => `${MONTHS[Number(m.slice(5, 7)) - 1]} de ${m.slice(0, 4)}`;
+const periodLabel = (p: any) => `${p.start_date.slice(8, 10)}/${p.start_date.slice(5, 7)} a ${p.end_date.slice(8, 10)}/${p.end_date.slice(5, 7)}`;
 
 const dowOf = (d: string) => new Date(`${d}T12:00:00Z`).getUTCDay();
 const addDays = (d: string, n: number) => new Date(new Date(`${d}T12:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);
@@ -40,6 +38,19 @@ function weeksOfMonth(month: string): string[][] {
     mon = addDays(mon, 7);
   }
   return out;
+}
+
+/** Semanas seguidas pedidas pela tela (segundas-feiras); null = inválido. */
+function weeksFromStarts(raw: unknown): string[][] | null {
+  const starts = [...new Set(Array.isArray(raw) ? raw.map(String) : [])].sort();
+  if (!starts.length || starts.length > 6) return null;
+  const today = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+  for (let i = 0; i < starts.length; i++) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(starts[i]) || Number.isNaN(Date.parse(starts[i])) || dowOf(starts[i]) !== 1) return null;
+    if (i && starts[i] !== addDays(starts[i - 1], 7)) return null;
+  }
+  if (starts[0] < mondayOf(today) || starts[0] > addDays(today, 200)) return null;
+  return starts.map((s) => Array.from({ length: 7 }, (_, i) => addDays(s, i)));
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -174,16 +185,15 @@ serve(async (req: Request): Promise<Response> => {
     };
 
     // Avisa a empresa contratante que há escala para aprovar.
-    const notifyCompany = async (month: string, headline: string, detail: string, note: string | null) => {
+    const notifyCompany = async (ml: string, headline: string, detail: string, note: string | null) => {
       try {
         const cfg = await resolveWhatsAppConfig(db);
         if (!cfg) return;
         const { data: recips } = await db.from("notification_recipients")
           .select("whatsapp, scope_type, receives_alerts, is_location_admin").eq("company_id", partner.company_id);
         const targets = (recips || []).filter((r: any) => r.scope_type === "all" && r.receives_alerts !== false && !r.is_location_admin);
-        const ml = monthLabel(month);
         const text = `✅ *${headline}*\n\n${partner.name} — escala de coberturas de ${ml}.\n` +
-          `Alterações: ${detail}.${note ? `\nObservação: ${note}` : ""}\n\nAbra o PONTZAP em *Escala 5x2* para aprovar e publicar.`;
+          `Alterações: ${detail}.${note ? `\nObservação: ${note}` : ""}\n\nAbra o PONTZAP em *Escala 5x2* para aprovar e enviar para os funcionários.`;
         for (const t of targets) {
           await sendNotification(db, cfg, t.whatsapp, text, {
             template: "parceira_confirmou", params: [partner.name, ml, detail], buttons: ["ack"],
@@ -205,33 +215,40 @@ serve(async (req: Request): Promise<Response> => {
       }).eq("id", plan.id);
     };
 
+    // Escala que já ocupa alguma dessas semanas (qualquer situação).
+    const planInPeriod = async (weeks: string[][]) => {
+      const { data } = await db.from("rotation_plans").select("id, status, start_date, end_date")
+        .eq("company_id", partner.company_id)
+        .lte("start_date", weeks[weeks.length - 1][6]).gte("end_date", weeks[0][0]).order("start_date").limit(1);
+      return (data || [])[0] ?? null;
+    };
+    const takenMsg = (p: any) => p.status === "published"
+      ? `A escala de ${periodLabel(p)} já foi aprovada. Escolha outra semana.`
+      : `Já existe uma escala de ${periodLabel(p)} em andamento. Mude nela ou escolha outra semana.`;
+
     // ------------------------------------------------------------ plan_context
     if (action === "plan_context") {
+      // App antigo manda só o mês
       const month = /^\d{4}-\d{2}$/.test(String(body?.month ?? "")) ? String(body.month) : "";
-      if (!month) return json({ error: "Mês inválido." }, 400);
-      const weeks = weeksOfMonth(month);
-      if (!weeks.length) return json({ error: "Mês sem semanas." }, 400);
+      const weeks = weeksFromStarts(body?.weekStarts) ?? (month ? weeksOfMonth(month) : []);
+      if (!weeks.length) return json({ error: "Período inválido." }, 400);
+      if (body?.weekStarts) {
+        const busy = await planInPeriod(weeks);
+        if (busy) return json({ error: takenMsg(busy) }, 409);
+      }
       const guardians = await coveredGuardians(weeks[0][0], weeks[weeks.length - 1][6]);
-      const { data: plan } = await db.from("rotation_plans").select("id, status").eq("company_id", partner.company_id).eq("month", `${month}-01`).maybeSingle();
-      const { data: mine } = plan
-        ? await db.from("day_offs").select("employee_id, date, substitute_id").eq("rotation_plan_id", plan.id).eq("partner_id", partner.id)
-        : { data: [] as any[] };
-      return json({
-        month, weeks, guardians, staff,
-        plan: plan ? { id: plan.id, status: plan.status } : null,
-        existing: (mine || []).map((o: any) => ({ guardianId: o.employee_id, date: o.date, employeeId: o.substitute_id })),
-      });
+      return json({ weeks, guardians, staff, plan: null, existing: [] });
     }
 
     // ------------------------------------------------------------ submit_plan
     if (action === "submit_plan") {
-      const month = /^\d{4}-\d{2}$/.test(String(body?.month ?? "")) ? String(body.month) : "";
-      const weekStarts: string[] = Array.isArray(body?.weekStarts) ? body.weekStarts.map(String) : [];
       const items: { guardianId: string; date: string; employeeId?: string | null }[] = Array.isArray(body?.assignments) ? body.assignments : [];
       const note = String(body?.note ?? "").trim().slice(0, 500) || null;
-      if (!month || !weekStarts.length) return json({ error: "Escolha o mês e o período." }, 400);
-      const weeks = weeksOfMonth(month).filter((w) => weekStarts.includes(w[0]));
-      if (!weeks.length) return json({ error: "Período inválido." }, 400);
+      const weeks = weeksFromStarts(body?.weekStarts);
+      if (!weeks) return json({ error: "Período inválido." }, 400);
+      if (!items.length) return json({ error: "A escala está vazia." }, 400);
+      const busy = await planInPeriod(weeks);
+      if (busy) return json({ error: takenMsg(busy) }, 409);
       const period = new Set(weeks.flat());
       const guardians = await coveredGuardians(weeks[0][0], weeks[weeks.length - 1][6]);
       const gById = new Map(guardians.map((g: any) => [g.id, g]));
@@ -251,57 +268,38 @@ serve(async (req: Request): Promise<Response> => {
         if (a.employeeId && !staffIds.includes(String(a.employeeId))) return json({ error: "Funcionário não é da sua empresa." }, 400);
       }
 
-      let { data: plan } = await db.from("rotation_plans").select("*").eq("company_id", partner.company_id).eq("month", `${month}-01`).maybeSingle();
-      if (plan?.status === "published") {
-        return json({ error: "A escala deste mês já foi aprovada. Para mudar, fale com a empresa." }, 409);
-      }
-      const cfgGuardians = guardians.map((g: any) => ({ employee_id: g.id, off_weekdays: g.off_weekdays }));
-      if (!plan) {
-        const { data: created, error } = await db.from("rotation_plans").insert({
-          company_id: partner.company_id, month: `${month}-01`, status: "draft",
-          config: { guardians: cfgGuardians, floaters: [], partners: [{ partner_id: partner.id, days_per_week: 7, per_day: Math.max(1, staff.length), off_weekdays: [] }] },
-        }).select("*").single();
-        if (error) return json({ error: "Não foi possível criar a escala." }, 500);
-        plan = created;
-      } else {
-        const cfg = plan.config || {};
-        const partners = Array.isArray(cfg.partners) ? cfg.partners : [];
-        if (!partners.some((x: any) => x.partner_id === partner.id)) {
-          partners.push({ partner_id: partner.id, days_per_week: 7, per_day: Math.max(1, staff.length), off_weekdays: [] });
-        }
-        const gs = Array.isArray(cfg.guardians) ? cfg.guardians : [];
-        for (const g of cfgGuardians) if (!gs.some((x: any) => x.employee_id === g.employee_id)) gs.push(g);
-        await db.from("rotation_plans").update({ config: { ...cfg, partners, guardians: gs } }).eq("id", plan.id);
-      }
-
-      // Troca só as coberturas DESTA parceira no período escolhido.
       const from = weeks[0][0], to = weeks[weeks.length - 1][6];
-      const { error: delErr } = await db.from("day_offs").delete()
-        .eq("rotation_plan_id", plan.id).eq("partner_id", partner.id).gte("date", from).lte("date", to);
-      if (delErr) return json({ error: "Não foi possível salvar." }, 500);
-      if (items.length) {
-        const rows = items.map((a) => {
-          const g: any = gById.get(String(a.guardianId));
-          return {
-            company_id: partner.company_id, employee_id: g.id, date: String(a.date), kind: "extra",
-            notes: "Escala 5x2 (criada pela parceira)", rotation_plan_id: plan.id,
-            cover_location_id: g.location_id, partner_id: partner.id, substitute_id: a.employeeId || null,
-          };
-        });
-        const { error } = await db.from("day_offs").insert(rows);
-        if (error) {
-          console.error("submit_plan insert:", error);
-          return json({ error: /duplicate|unique/i.test(error.message) ? "Algum guardião já tem folga nesse dia. Gere de novo." : "Não foi possível salvar." }, 409);
-        }
+      const desc = `escala criada pela parceira (${weeks.length} semana(s), ${items.length} folga(s))`;
+      const now = new Date().toISOString();
+      const { data: plan, error: planErr } = await db.from("rotation_plans").insert({
+        company_id: partner.company_id, month: `${from.slice(0, 7)}-01`, start_date: from, end_date: to, status: "draft",
+        config: {
+          guardians: guardians.map((g: any) => ({ employee_id: g.id, off_weekdays: g.off_weekdays })), floaters: [],
+          partners: [{ partner_id: partner.id, days_per_week: 7, per_day: Math.max(1, staff.length), off_weekdays: [] }],
+        },
+      }).select("id, start_date, end_date").single();
+      if (planErr) {
+        console.error("submit_plan create:", planErr);
+        return json({ error: planErr.code === "23P01" ? "Já existe uma escala nessas semanas." : "Não foi possível criar a escala." }, 409);
       }
-      const desc = `escala criada pela parceira (${weeks.length} semana(s), ${items.length} folga(s), ${from.slice(8, 10)}/${from.slice(5, 7)} a ${to.slice(8, 10)}/${to.slice(5, 7)})`;
-      const changes = Array.isArray(plan.partner_changes) ? plan.partner_changes : [];
-      changes.push({ at: new Date().toISOString(), date: from, location: "—", from: "—", to: desc });
+      const { error } = await db.from("day_offs").insert(items.map((a) => {
+        const g: any = gById.get(String(a.guardianId));
+        return {
+          company_id: partner.company_id, employee_id: g.id, date: String(a.date), kind: "extra",
+          notes: "Escala 5x2 (criada pela parceira)", rotation_plan_id: plan.id,
+          cover_location_id: g.location_id, partner_id: partner.id, substitute_id: a.employeeId || null,
+        };
+      }));
+      if (error) {
+        console.error("submit_plan insert:", error);
+        await db.from("rotation_plans").delete().eq("id", plan.id);
+        return json({ error: /duplicate|unique/i.test(error.message) ? "Algum guardião já tem folga nesse dia. Gere de novo." : "Não foi possível salvar." }, 409);
+      }
       await db.from("rotation_plans").update({
-        status: "partner_confirmed", partner_confirmed_at: new Date().toISOString(),
-        partner_sent_at: plan.partner_sent_at ?? new Date().toISOString(), partner_note: note, partner_changes: changes,
+        status: "partner_confirmed", partner_confirmed_at: now, partner_sent_at: now, partner_note: note,
+        partner_changes: [{ at: now, date: from, location: "—", from: "—", to: desc }],
       }).eq("id", plan.id);
-      await notifyCompany(month, "Escala criada pela parceira", desc, note);
+      await notifyCompany(periodLabel(plan), "Escala criada pela parceira", desc, note);
       return json({ success: true, planId: plan.id });
     }
 
@@ -457,7 +455,7 @@ serve(async (req: Request): Promise<Response> => {
       const planId = String(body?.planId ?? "");
       const note = String(body?.note ?? "").trim().slice(0, 500) || null;
       const { data: plan } = await db.from("rotation_plans")
-        .select("id, status, month, company_id, partner_changes").eq("id", planId).maybeSingle();
+        .select("id, status, start_date, end_date, company_id, partner_changes").eq("id", planId).maybeSingle();
       if (!plan || plan.company_id !== partner.company_id) return json({ error: "Escala não encontrada." }, 404);
       if (plan.status !== "partner_review") return json({ error: "Esta escala não está aguardando confirmação." }, 409);
       const { count } = await db.from("day_offs").select("id", { count: "exact", head: true })
@@ -469,7 +467,7 @@ serve(async (req: Request): Promise<Response> => {
       }).eq("id", plan.id);
 
       const nChanges = (Array.isArray(plan.partner_changes) ? plan.partner_changes : []).length;
-      await notifyCompany(plan.month.slice(0, 7), "Escala confirmada pela parceira", nChanges ? `${nChanges} alteração(ões)` : "nenhuma", note);
+      await notifyCompany(periodLabel(plan), "Escala confirmada pela parceira", nChanges ? `${nChanges} alteração(ões)` : "nenhuma", note);
       return json({ success: true });
     }
 
@@ -483,7 +481,7 @@ serve(async (req: Request): Promise<Response> => {
     const planIds = [...new Set((offs || []).map((o: any) => o.rotation_plan_id).filter(Boolean))];
     const { data: plans } = planIds.length
       ? await db.from("rotation_plans")
-        .select("id, month, status, partner_sent_at, partner_confirmed_at, partner_note")
+        .select("id, month, start_date, end_date, status, partner_sent_at, partner_confirmed_at, partner_note")
         .in("id", planIds).in("status", ["partner_review", "partner_confirmed", "published"])
       : { data: [] as any[] };
     const locIds = [...new Set((offs || []).map((o: any) => o.cover_location_id).filter(Boolean))];
@@ -504,10 +502,12 @@ serve(async (req: Request): Promise<Response> => {
     const gName = new Map((gEmps || []).map((e: any) => [e.id, (gProfs || []).find((p: any) => p.id === e.user_id)?.name || "Guardião"]));
     const gOff = (id: string) => [...new Set((gFixed || []).filter((f: any) => f.employee_id === id && f.works === false).map((f: any) => Number(f.day_of_week)))];
 
-    const out = (plans || []).sort((a: any, b: any) => b.month.localeCompare(a.month)).map((p: any) => ({
+    const out = (plans || []).sort((a: any, b: any) => a.start_date.localeCompare(b.start_date)).map((p: any) => ({
       id: p.id,
       month: p.month.slice(0, 7),
-      month_label: monthLabel(p.month),
+      month_label: periodLabel(p),
+      start_date: p.start_date,
+      end_date: p.end_date,
       status: p.status,
       editable: EDITABLE.includes(p.status),
       partner_note: p.partner_note,
@@ -528,7 +528,12 @@ serve(async (req: Request): Promise<Response> => {
       }),
     }));
 
+    // Semanas que já têm escala (só as datas), para a tela não oferecer de novo
+    const { data: takenRows } = await db.from("rotation_plans").select("start_date, end_date")
+      .eq("company_id", partner.company_id).gte("end_date", new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10));
+
     return json({
+      taken: takenRows || [],
       partner_name: partner.name,
       company_name: comp?.name ?? null,
       company_phone: comp?.phone ?? null,

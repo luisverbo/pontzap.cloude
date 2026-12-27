@@ -89,6 +89,8 @@ export interface PlanResult {
 }
 
 export interface SolveOptions {
+  /** Semanas da escala (padrão: as do mês). */
+  weeks?: PlanWeek[];
   /** Quantos guardiões podem folgar no mesmo domingo (padrão 1). */
   sundaySlots?: number;
   /** Dia da semana da última folga extra de cada guardião no mês anterior. */
@@ -114,6 +116,15 @@ const isWeekend = (iso: string) => {
 };
 
 /** Semanas (segunda a domingo) que começam no mês. `month` = "YYYY-MM". */
+export const addDaysIso = (iso: string, n: number) => toIso(new Date(toDate(iso).getTime() + n * 86400000));
+export const mondayOf = (iso: string) => addDaysIso(iso, -((weekdayOf(iso) + 6) % 7));
+/** n semanas seguidas (segunda a domingo) a partir de uma segunda-feira. */
+export function weeksFrom(monday: string, n: number): PlanWeek[] {
+  return Array.from({ length: n }, (_, index) => ({
+    index, dates: Array.from({ length: 7 }, (_, d) => addDaysIso(monday, index * 7 + d)),
+  }));
+}
+
 export function weeksOfMonth(month: string): PlanWeek[] {
   const [y, m] = month.split('-').map(Number);
   const first = new Date(Date.UTC(y, m - 1, 1));
@@ -153,9 +164,12 @@ interface MonthState {
   hasWeekend: Set<string>;                 // guardiões que já folgaram sáb/dom
   floaterLoad: Map<string, number>;        // folguista → dias cobertos no mês
   floaterWeekendOff: Set<string>;          // folguistas que já tiveram sáb/dom livre
-  sundayTaken: Set<string>;                // guardiões que já têm um domingo no mês
+  sundayTaken: Set<string>;                // `${guardião}|AAAA-MM` com domingo já dado
   sundaySlots: number;                     // guardiões por domingo
 }
+
+/** Já tem algum domingo nos meses desta escala? */
+const hasSunday = (state: MonthState, id: string) => [...state.sundayTaken].some((k) => k.startsWith(`${id}|`));
 
 interface Candidate { date: string; floaterId: string; score: number }
 
@@ -199,7 +213,7 @@ function solveWeek(
       if (repeat && !allowRepeat) continue;
       const sunday = wd === 0;
       // Um domingo por mês: o gerador nunca dá o 2º (na mão pode, com aviso).
-      if (sunday && state.sundayTaken.has(g.id)) continue;
+      if (sunday && state.sundayTaken.has(`${g.id}|${date.slice(0, 7)}`)) continue;
       for (const f of floaters) {
         if (!available(f, date)) continue;
         let score = rng() * 2;
@@ -209,7 +223,7 @@ function solveWeek(
           const pr = g.sundayPriority ?? 0;
           // Prioridade primeiro; as vagas que sobram vão para os outros
           // (sorteio, favorecendo quem teve menos domingos).
-          score += pr === 0 ? 14 : Math.max(1, 9 - pr * 3);
+          score += hasSunday(state, g.id) ? -6 : pr === 0 ? 14 : Math.max(1, 9 - pr * 3);
         }
         score -= used.filter((u) => u === wd).length * 3; // variedade no mês
         if (repeat) score -= 25;
@@ -291,7 +305,7 @@ function solveOnce(
     hasWeekend: new Set(),
     floaterLoad: new Map(),
     floaterWeekendOff: new Set(),
-    sundayTaken: new Set(guardians.filter((g) => (g.sundaysUsed ?? []).length).map((g) => g.id)),
+    sundayTaken: new Set(guardians.flatMap((g) => (g.sundaysUsed ?? []).map((d) => `${g.id}|${d.slice(0, 7)}`))),
     sundaySlots: Math.max(0, sundaySlots),
   };
   const assignments: Assignment[] = [];
@@ -330,7 +344,7 @@ function solveOnce(
       state.lastWeekday.set(a.guardianId, wd);
       state.weekdayUse.set(a.guardianId, [...(state.weekdayUse.get(a.guardianId) ?? []), wd]);
       if (isWeekend(a.date)) state.hasWeekend.add(a.guardianId);
-      if (wd === 0) state.sundayTaken.add(a.guardianId);
+      if (wd === 0) state.sundayTaken.add(`${a.guardianId}|${a.date.slice(0, 7)}`);
       state.floaterLoad.set(a.floaterId, (state.floaterLoad.get(a.floaterId) ?? 0) + 1);
     }
     // Folguista com sábado OU domingo livre nesta semana?
@@ -347,7 +361,7 @@ function solveOnce(
 
   const missingWeekendGuardians = guardians.filter((g) => !state.hasWeekend.has(g.id));
   // Prioridade do rodízio que ficou sem domingo (custa caro: tem que ser exceção).
-  const missingSundayPriority = guardians.filter((g) => (g.sundayPriority ?? 0) === 0 && !state.sundayTaken.has(g.id));
+  const missingSundayPriority = guardians.filter((g) => (g.sundayPriority ?? 0) === 0 && !hasSunday(state, g.id));
   const missingWeekendFloaters = floaters.filter((f) => !f.company && !state.floaterWeekendOff.has(f.id));
 
   // Quanto MENOR, melhor.
@@ -358,7 +372,7 @@ function solveOnce(
     missingWeekendGuardians.length * 1000 +
     missingSundayPriority.length * 800 +
     // quem ficou sem domingo: pesa mais quanto menos domingos ele teve antes
-    guardians.filter((g) => !state.sundayTaken.has(g.id)).reduce((t, g) => t + (5 - Math.min(4, g.sundayPriority ?? 0)) * 60, 0) +
+    guardians.filter((g) => !hasSunday(state, g.id)).reduce((t, g) => t + (5 - Math.min(4, g.sundayPriority ?? 0)) * 60, 0) +
     missingWeekendFloaters.length * 500 +
     repeats * 50 +
     imbalance * 5;
@@ -373,7 +387,11 @@ export function solveRotation(
   floaters: FloaterInput[],
   options: SolveOptions = {},
 ): PlanResult {
-  const weeks = weeksOfMonth(month);
+  const weeks = options.weeks ?? weeksOfMonth(month);
+  // Período curto: planeja 4 semanas para espalhar bem os fins de semana e
+  // entrega só as pedidas (senão todo mundo folgaria no mesmo sábado).
+  const short = weeks.length > 0 && weeks.length < 4;
+  const horizon = short ? weeksFrom(weeks[0].dates[0], 4) : weeks;
   const warnings: string[] = [];
 
   if (!guardians.length || !floaters.length) {
@@ -399,7 +417,7 @@ export function solveRotation(
   let best: ReturnType<typeof solveOnce> | null = null;
   for (let i = 0; i < attempts; i++) {
     const rng = mulberry32(seed + i * 7919);
-    const r = solveOnce(weeks, guardians, floaters, rng, options.previousWeekday ?? {}, options.sundaySlots ?? 1);
+    const r = solveOnce(horizon, guardians, floaters, rng, options.previousWeekday ?? {}, options.sundaySlots ?? 1);
     if (!best || r.cost < best.cost) best = r;
     if (best.cost < 10) break; // perfeita o suficiente
   }
@@ -407,13 +425,16 @@ export function solveRotation(
   const nameOf = (id: string) =>
     guardians.find((g) => g.id === id)?.name ?? floaters.find((f) => f.id === id)?.name ?? 'Alguém';
 
-  if (best!.uncovered.length) {
+  const uncovered = best!.uncovered.filter((u) => u.weekIndex < weeks.length);
+  if (uncovered.length) {
     const byGuardian = new Map<string, number>();
-    best!.uncovered.forEach((u) => byGuardian.set(u.guardianId, (byGuardian.get(u.guardianId) ?? 0) + 1));
+    uncovered.forEach((u) => byGuardian.set(u.guardianId, (byGuardian.get(u.guardianId) ?? 0) + 1));
     for (const [id, n] of byGuardian) {
       warnings.push(`${nameOf(id)} ficou sem folga extra em ${n} semana(s): não sobrou folguista nos dias possíveis.`);
     }
   }
+  // Avisos do mês inteiro não valem para uma escala de 1 a 3 semanas
+  if (!short) {
   for (const g of best!.missingWeekendGuardians) {
     warnings.push(`${g.name} não pegou nenhum sábado ou domingo de folga neste mês.`);
   }
@@ -427,8 +448,11 @@ export function solveRotation(
     warnings.push(`${best!.repeats} folga(s) caíram no mesmo dia da semana anterior (não havia outra combinação).`);
   }
 
-  const assignments = [...best!.assignments].sort((a, b) => a.date.localeCompare(b.date));
-  return { weeks, assignments, warnings, uncovered: best!.uncovered };
+  }
+
+  const wanted = new Set(weeks.flatMap((w) => w.dates));
+  const assignments = best!.assignments.filter((a) => wanted.has(a.date)).sort((a, b) => a.date.localeCompare(b.date));
+  return { weeks, assignments, warnings, uncovered };
 }
 
 /**
@@ -519,7 +543,7 @@ export function validateRotation(
     }
   }
   // Rodízio: com o mês todo gerado, quem tinha prioridade e ficou sem domingo?
-  const fullMonth = weeks.length > 0 && weeks.every((w) => assignments.some((a) => w.dates.includes(a.date)));
+  const fullMonth = weeks.length >= 4 && weeks.every((w) => assignments.some((a) => w.dates.includes(a.date)));
   if (fullMonth) {
     for (const gu of guardians) {
       if ((gu.sundayPriority ?? 0) !== 0) continue;

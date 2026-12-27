@@ -8,8 +8,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
-import { Loader2, Lock, CheckCircle2, CalendarRange, Clock, Download, Shuffle, Plus, Send } from 'lucide-react';
-import { solveRotation, weeksOfMonth } from '@/lib/rotationSolver';
+import { Loader2, Lock, CheckCircle2, Clock, ChevronDown, ChevronRight, Download, Shuffle, Plus, Send } from 'lucide-react';
+import { solveRotation, weeksFrom } from '@/lib/rotationSolver';
 
 /**
  * Portal da empresa parceira — /parceiro/:token
@@ -18,9 +18,9 @@ import { solveRotation, weeksOfMonth } from '@/lib/rotationSolver';
  */
 
 interface Slot { id: string; date: string; guardian?: string; guardian_off?: number[]; location: string; start: string | null; end: string | null; hours?: string | null; employee_id: string | null; employee_name: string | null }
-interface Plan { id: string; month: string; month_label: string; status: string; editable: boolean; partner_note: string | null; slots: Slot[] }
+interface Plan { id: string; month: string; month_label: string; start_date: string; end_date: string; status: string; editable: boolean; partner_note: string | null; slots: Slot[] }
 interface Perms { can_add_staff: boolean; sees_overtime: boolean; sees_values: boolean }
-interface Data { partner_name: string; company_name: string | null; company_phone: string | null; owner_mode?: boolean; perms?: Perms; staff: { id: string; name: string }[]; plans: Plan[] }
+interface Data { partner_name: string; company_name: string | null; company_phone: string | null; owner_mode?: boolean; perms?: Perms; staff: { id: string; name: string }[]; plans: Plan[]; taken?: { start_date: string; end_date: string }[] }
 interface PunchDay { date: string; employee: string; location: string; entry: string | null; exit: string | null; holiday: string | null; complete: boolean; working_now?: boolean; counts?: boolean; extra_hours?: number }
 interface Punches {
   month: string; days: PunchDay[];
@@ -38,9 +38,9 @@ const lastMonths = () => {
 const WD = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 const dayLabel = (d: string) => `${WD[new Date(`${d}T12:00:00Z`).getUTCDay()]} ${d.slice(8, 10)}/${d.slice(5, 7)}`;
 const STATUS: Record<string, { label: string; cls: string }> = {
-  partner_review: { label: 'Aguardando sua confirmação', cls: 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100' },
-  partner_confirmed: { label: 'Você confirmou — aguardando aprovação da empresa', cls: 'bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-100' },
-  published: { label: 'Escala aprovada', cls: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-100' },
+  partner_review: { label: 'Sua vez: escolha e envie de volta', cls: 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100' },
+  partner_confirmed: { label: 'Enviada · esperando a empresa aprovar', cls: 'bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-100' },
+  published: { label: 'Aprovada', cls: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-100' },
 };
 const WD_FULL = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
 /** Escala aprovada em PDF (A4) para imprimir ou repassar. */
@@ -83,7 +83,7 @@ async function downloadPlanPdf(plan: Plan, partnerName: string, companyName: str
   doc.text(`Total: ${slots.length} dia(s) de cobertura`, 14, y + 4);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(120);
   doc.text(`Escala aprovada · gerado pelo PONTZAP em ${new Date().toLocaleString('pt-BR')}`, W / 2, H - 6, { align: 'center' });
-  doc.save(`escala-${plan.month}.pdf`);
+  doc.save(`escala-${plan.start_date}.pdf`);
 }
 
 interface CtxGuardian { id: string; name: string; location_id: string | null; location: string; off_weekdays: number[]; blocked: string[]; sundays?: string[] }
@@ -95,11 +95,6 @@ const nextMondayIso = () => {
   const t = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
   return addDaysIso(t, (8 - new Date(`${t}T12:00:00Z`).getUTCDay()) % 7);
 };
-const nextMonths = () => {
-  const [y, m] = nextMondayIso().slice(0, 7).split('-').map(Number);
-  return Array.from({ length: 3 }, (_, i) => new Date(Date.UTC(y, m - 1 + i, 1)).toISOString().slice(0, 7));
-};
-
 const PIN_KEY = (t: string) => `pontzap-partner-pin-${t.slice(0, 12)}`;
 
 /** authMode: dono logado no app (sem link/PIN) — usado em /minha-parceira. */
@@ -166,52 +161,48 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
 
   // ---------------- criar escala
   const [builder, setBuilder] = useState(false);
-  const [bMonth, setBMonth] = useState(nextMonths()[0]);
   const [bStart, setBStart] = useState('');
-  const [bSpan, setBSpan] = useState<'1' | '2' | '3' | 'all'>('1');
-  const [ctx, setCtx] = useState<{ guardians: CtxGuardian[]; plan: { id: string; status: string } | null } | null>(null);
+  const [bSpan, setBSpan] = useState('1');
+  const [openPlans, setOpenPlans] = useState<Record<string, boolean>>({});
+  const [ctx, setCtx] = useState<{ guardians: CtxGuardian[] } | null>(null);
   const [draft, setDraft] = useState<Draft[] | null>(null);
   const [bNote, setBNote] = useState('');
-  const bWeeks = weeksOfMonth(bMonth);
-  useEffect(() => {
-    const nm = nextMondayIso();
-    const w = bWeeks.find((x) => x.dates[0] >= nm) || bWeeks[0];
-    setBStart(w?.dates[0] ?? '');
-    setDraft(null);
-  }, [bMonth]); // eslint-disable-line react-hooks/exhaustive-deps
-  const chosenWeeks = (() => {
-    const i = bWeeks.findIndex((w) => w.dates[0] === bStart);
-    if (i < 0) return [];
-    return bSpan === 'all' ? bWeeks.slice(i) : bWeeks.slice(i, i + Number(bSpan));
-  })();
+  // Semanas livres: as que já têm escala não aparecem para escolher
+  const isTaken = (from: string, to: string) => (data?.taken || []).some((t) => t.start_date <= to && t.end_date >= from);
+  const startOptions = Array.from({ length: 12 }, (_, i) => addDaysIso(nextMondayIso(), i * 7));
+  const startMonday = bStart || startOptions.find((m) => !isTaken(m, addDaysIso(m, 6))) || startOptions[0];
+  const chosenWeeks = weeksFrom(startMonday, Number(bSpan));
+  const bEnd = chosenWeeks[chosenWeeks.length - 1].dates[6];
+  const bConflict = isTaken(startMonday, bEnd);
 
   const generate = async () => {
-    if (!chosenWeeks.length) return;
+    if (bConflict) return;
     setSaving('gen');
-    const r = await call({ action: 'plan_context', month: bMonth });
+    const r = await call({ action: 'plan_context', weekStarts: chosenWeeks.map((w) => w.dates[0]) });
     setSaving(null);
     if (r.error) { toast.error(r.error); return; }
-    if (r.plan?.status === 'published') { toast.error('A escala deste mês já foi aprovada. Para mudar, fale com a empresa.'); return; }
     const guardians: CtxGuardian[] = r.guardians || [];
     if (!guardians.length) { toast.error('Nenhum guardião liberado para a sua empresa cobrir. Fale com a empresa.'); return; }
-    setCtx({ guardians, plan: r.plan });
+    setCtx({ guardians });
     const staffN = Math.max(1, (data?.staff || []).length);
     const period = new Set(chosenWeeks.flatMap((w) => w.dates));
-    const [yy, mm] = bMonth.split('-').map(Number);
+    const sunMonths = [...new Set(chosenWeeks.map((w) => w.dates[6].slice(0, 7)))];
+    const [yy, mm] = sunMonths[0].split('-').map(Number);
     const lastM = new Date(Date.UTC(yy, mm - 2, 1)).toISOString().slice(0, 7);
     const prevM = new Date(Date.UTC(yy, mm - 3, 1)).toISOString().slice(0, 7);
-    const res = solveRotation(bMonth,
+    const res = solveRotation(startMonday.slice(0, 7),
       guardians.map((g) => {
         const sun = g.sundays || [];
         const last = sun.filter((d) => d.startsWith(lastM)).length;
         const prev = sun.filter((d) => d.startsWith(prevM)).length;
         return {
           id: g.id, name: g.name, locationId: g.location_id, offWeekdays: g.off_weekdays, blockedDates: g.blocked,
-          sundaysUsed: sun.filter((d) => d.startsWith(bMonth) && !period.has(d)),
+          sundaysUsed: sun.filter((d) => sunMonths.includes(d.slice(0, 7)) && !period.has(d)),
           sundayPriority: last ? 2 * last + prev : 0,
         };
       }),
-      [{ id: 'empresa', name: data?.partner_name || 'Empresa', daysPerWeek: 7, offWeekdays: [], perDay: Math.max(staffN, guardians.length), company: true }]);
+      [{ id: 'empresa', name: data?.partner_name || 'Empresa', daysPerWeek: 7, offWeekdays: [], perDay: Math.max(staffN, Math.ceil(guardians.length / 5)), company: true }],
+      { weeks: chosenWeeks });
     setDraft(res.assignments.filter((a) => period.has(a.date))
       .map((a) => ({ guardianId: a.guardianId, date: a.date, employeeId: null }))
       .sort((a, b) => a.date.localeCompare(b.date)));
@@ -220,7 +211,7 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
   const submitDraft = async () => {
     if (!draft) return;
     setSaving('submit');
-    const r = await call({ action: 'submit_plan', month: bMonth, weekStarts: chosenWeeks.map((w) => w.dates[0]), assignments: draft, note: bNote });
+    const r = await call({ action: 'submit_plan', weekStarts: chosenWeeks.map((w) => w.dates[0]), assignments: draft, note: bNote });
     setSaving(null);
     if (r.error) { toast.error(r.error); return; }
     toast.success('Escala enviada para a empresa aprovar.');
@@ -253,12 +244,12 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
 
   const confirm = async (plan: Plan) => {
     const missing = plan.slots.filter((s) => !s.employee_id).length;
-    if (missing && !window.confirm(`${missing} dia(s) ainda sem folguista escolhido. Confirmar mesmo assim?`)) return;
+    if (missing && !window.confirm(`${missing} dia(s) ainda sem folguista escolhido. Enviar mesmo assim?`)) return;
     setSaving(`confirm|${plan.id}`);
     const r = await call({ action: 'confirm', planId: plan.id, note: notes[plan.id] || '' });
     setSaving(null);
     if (r.error) { toast.error(r.error); return; }
-    toast.success('Escala confirmada! A empresa foi avisada.');
+    toast.success('Escala enviada de volta. A empresa foi avisada para aprovar.');
     await load();
   };
 
@@ -392,35 +383,36 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
 
         {tab === 'escala' && !builder && (
           <Button variant="outline" className="w-full" onClick={() => setBuilder(true)}>
-            <Plus className="h-4 w-4 mr-2" />Criar escala (1, 2, 3 semanas ou o mês)
+            <Plus className="h-4 w-4 mr-2" />Criar uma escala e enviar para a empresa
           </Button>
         )}
 
         {tab === 'escala' && builder && (
           <Card className="border-primary/40">
             <CardContent className="p-4 space-y-3">
-              <p className="font-semibold">Criar escala</p>
+              <p className="font-semibold">Nova escala</p>
               <div className="grid gap-2 sm:grid-cols-3">
-                <Select value={bMonth} onValueChange={setBMonth}>
+                <Select value={startMonday} onValueChange={(v) => { setBStart(v); setDraft(null); }}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>{nextMonths().map((m) => <SelectItem key={m} value={m} className="capitalize">{MONTHS[Number(m.slice(5)) - 1]} de {m.slice(0, 4)}</SelectItem>)}</SelectContent>
+                  <SelectContent>{startOptions.map((m) => {
+                    const busy = isTaken(m, addDaysIso(m, 6));
+                    return <SelectItem key={m} value={m} disabled={busy}>A partir de {dayLabel(m)}{busy ? ' · já tem escala' : ''}</SelectItem>;
+                  })}</SelectContent>
                 </Select>
-                <Select value={bStart} onValueChange={(v) => { setBStart(v); setDraft(null); }}>
-                  <SelectTrigger><SelectValue placeholder="A partir da semana" /></SelectTrigger>
-                  <SelectContent>{bWeeks.map((w) => <SelectItem key={w.dates[0]} value={w.dates[0]}>Semana {w.dates[0].slice(8, 10)}/{w.dates[0].slice(5, 7)} a {w.dates[6].slice(8, 10)}/{w.dates[6].slice(5, 7)}</SelectItem>)}</SelectContent>
-                </Select>
-                <Select value={bSpan} onValueChange={(v) => { setBSpan(v as any); setDraft(null); }}>
+                <Select value={bSpan} onValueChange={(v) => { setBSpan(v); setDraft(null); }}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="1">1 semana</SelectItem>
-                    <SelectItem value="2">2 semanas</SelectItem>
+                    <SelectItem value="2">15 dias (2 semanas)</SelectItem>
                     <SelectItem value="3">3 semanas</SelectItem>
-                    <SelectItem value="all">Até o fim do mês</SelectItem>
+                    <SelectItem value="4">1 mês (4 semanas)</SelectItem>
                   </SelectContent>
                 </Select>
+                <p className="text-sm self-center">até <strong>{dayLabel(bEnd)}</strong></p>
               </div>
+              {bConflict && <p className="text-sm text-destructive">Já existe escala em parte desse período. Diminua o tempo ou escolha outra semana.</p>}
               <div className="flex gap-2">
-                <Button onClick={generate} disabled={saving === 'gen' || !chosenWeeks.length}>
+                <Button onClick={generate} disabled={saving === 'gen' || bConflict}>
                   {saving === 'gen' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Shuffle className="h-4 w-4 mr-2" />}
                   {draft ? 'Gerar de novo' : 'Gerar'}
                 </Button>
@@ -479,7 +471,7 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                     Enviar para a empresa aprovar
                   </Button>
                   <p className="text-xs text-muted-foreground text-center">
-                    {ctx.plan ? 'Já existe escala neste mês: só as suas folgas destas semanas são trocadas.' : 'A empresa recebe e aprova (ou devolve com mudanças).'}
+                    A empresa recebe e aprova, ou devolve para você mudar.
                   </p>
                 </div>
               )}
@@ -496,18 +488,22 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
         {tab === 'escala' && data.plans.map((plan) => {
           const st = STATUS[plan.status] || { label: plan.status, cls: '' };
           const missing = plan.slots.filter((s) => !s.employee_id).length;
+          const open = openPlans[plan.id] ?? plan.status === 'partner_review';
           return (
             <Card key={plan.id}>
               <CardContent className="p-4 space-y-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <CalendarRange className="h-5 w-5 text-primary" />
-                  <p className="font-semibold capitalize flex-1">{plan.month_label}</p>
-                  <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {plan.slots.length} dia(s) de cobertura{missing ? ` · ${missing} sem folguista` : ''}.
-                  {plan.editable ? ' Você pode trocar o dia e o funcionário de cada folga e confirmar no final.' : ''}
-                </p>
+                <button type="button" aria-expanded={open} onClick={() => setOpenPlans({ ...openPlans, [plan.id]: !open })} className="flex w-full items-center gap-3 text-left">
+                  {open ? <ChevronDown className="h-5 w-5 shrink-0 text-primary" /> : <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="font-semibold">Escala de {plan.month_label}</span>
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span>
+                    </span>
+                    <span className="block text-xs text-muted-foreground">{plan.slots.length} dia(s) de cobertura{missing ? ` · ${missing} sem funcionário escolhido` : ''}</span>
+                  </span>
+                </button>
+                {open && (<>
+                {plan.status === 'partner_review' && <p className="text-sm">Escolha quem vai em cada dia. Se precisar, troque o dia. No final, envie de volta para a empresa aprovar.</p>}
                 <div className="divide-y rounded-md border">
                   {plan.slots.map((s) => (
                     <div key={s.id} className={`flex flex-wrap items-center gap-2 p-2.5 ${!s.employee_id ? 'bg-amber-50/60 dark:bg-amber-950/20' : ''}`}>
@@ -545,10 +541,10 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                       onChange={(e) => setNotes({ ...notes, [plan.id]: e.target.value })} rows={2} />
                     <Button className="w-full" onClick={() => confirm(plan)} disabled={saving === `confirm|${plan.id}`}>
                       {saving === `confirm|${plan.id}` ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <CheckCircle2 className="h-4 w-4 mr-2" />}
-                      Confirmar escala
+                      Enviar de volta para a empresa aprovar
                     </Button>
                     <p className="text-xs text-muted-foreground text-center">
-                      Depois de confirmar, a empresa aprova e cada folguista recebe os dias dele no WhatsApp e no app.
+                      Depois que você enviar, a empresa aprova e cada folguista recebe os dias dele no WhatsApp e no app.
                     </p>
                   </div>
                 )}
@@ -560,10 +556,11 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                 )}
                 {plan.status === 'partner_confirmed' && (
                   <p className="text-xs text-muted-foreground text-center">
-                    Enviada para a empresa aprovar. Se você mudar algo agora, ela volta para você confirmar de novo.
+                    Enviada para a empresa aprovar. Se você mudar algo agora, você precisa enviar de volta outra vez.
                     O PDF fica disponível depois da aprovação.
                   </p>
                 )}
+                </>)}
               </CardContent>
             </Card>
           );

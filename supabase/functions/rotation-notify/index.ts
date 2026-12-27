@@ -1,4 +1,4 @@
-// Envia a escala rotativa do mês no WhatsApp.
+// Envia uma escala rotativa (um período) no WhatsApp.
 //
 //   POST { planId, mode: "all" | "changed" | "partner_review" }
 //
@@ -34,8 +34,6 @@ const json = (body: unknown, status = 200) =>
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
 
-const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
-  "agosto", "setembro", "outubro", "novembro", "dezembro"];
 const WD_SHORT = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 const WD_LONG = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
 
@@ -143,8 +141,8 @@ serve(async (req: Request): Promise<Response> => {
     const { data: company } = await db.from("companies").select("name").eq("id", plan.company_id).maybeSingle();
     const companyName = company?.name || "sua empresa";
 
-    const [yy, mm] = String(plan.month).split("-").map(Number);
-    const monthLabel = `${MONTHS[mm - 1]} de ${yy}`;
+    // Cada escala tem o seu período: é ele que identifica a escala na mensagem
+    const monthLabel = `${dm(plan.start_date)} a ${dm(plan.end_date)}`;
     const allDates = (offs || []).map((o: any) => o.date as string);
     const period = allDates.length ? `${dm(allDates[0])} a ${dm(allDates[allDates.length - 1])}` : "-";
 
@@ -178,7 +176,7 @@ serve(async (req: Request): Promise<Response> => {
         }
         const text = [
           title, `${companyName} · ${monthLabel}`, ``,
-          ...(lines.length ? lines : ["Nenhuma cobertura neste mês."]), ``,
+          ...(lines.length ? lines : ["Nenhuma cobertura neste período."]), ``,
           `Situação: ${situation}.`,
           p.owner_employee_id
             ? `Abra o app PONTZAP e toque em *Minha Empresa* para ver e confirmar.`
@@ -199,7 +197,9 @@ serve(async (req: Request): Promise<Response> => {
       if (!partnerRows?.length) return json({ error: "Esta escala não tem coberturas de empresa parceira." }, 400);
       await db.from("rotation_plans").update({
         status: "partner_review", partner_sent_at: new Date().toISOString(),
-        partner_confirmed_at: null, partner_changes: [],
+        partner_confirmed_at: null,
+        // Só lembrando quem ainda está analisando: não apaga o que ela já mudou
+        ...(plan.status === "partner_review" ? {} : { partner_changes: [], partner_note: null }),
       }).eq("id", planId);
       plan.partner_notified = {};
       await notifyPartners("aguardando a sua confirmação", "📋 *PONTZAP — Escala para você analisar*");
@@ -246,7 +246,7 @@ serve(async (req: Request): Promise<Response> => {
       const lines = mine.map((o: any) => `• ${dayLabel(o.date)}${o.substitute_id ? ` — cobertura: ${nameOf(o.substitute_id)}`
         : o.partner_id ? ` — cobertura: ${partnerName.get(o.partner_id) || "empresa parceira"}` : ""}`);
       const content = `${fixedOffLabel(g.off_weekdays)}|${lines.join("|")}`;
-      const summary = mine.map((o: any) => dayLabel(o.date)).join(", ") || "nenhuma neste mês";
+      const summary = mine.map((o: any) => dayLabel(o.date)).join(", ") || "nenhuma neste período";
       await deliver(
         g.employee_id, "guardian", content,
         (updated) => [
@@ -255,7 +255,7 @@ serve(async (req: Request): Promise<Response> => {
           ``,
           `🛌 Folga fixa: ${fixedOffLabel(g.off_weekdays)}`,
           `➕ Folgas extras:`,
-          ...(lines.length ? lines : ["• nenhuma neste mês"]),
+          ...(lines.length ? lines : ["• nenhuma neste período"]),
           ``,
           `Em caso de dúvida, fale com a empresa.`,
         ].join("\n"),
@@ -276,7 +276,7 @@ serve(async (req: Request): Promise<Response> => {
           updated ? `🔄 *PONTZAP — Escala de coberturas ATUALIZADA*` : `📅 *PONTZAP — Sua escala de coberturas*`,
           `${companyName} · ${monthLabel}`,
           ``,
-          ...(lines.length ? lines : ["Nenhuma cobertura neste mês."]),
+          ...(lines.length ? lines : ["Nenhuma cobertura neste período."]),
           ``,
           `Bata o ponto no condomínio do dia. Em caso de dúvida, fale com a empresa.`,
         ].join("\n"),
