@@ -369,7 +369,7 @@ serve(async (req: Request): Promise<Response> => {
       const endIso = new Date(Date.UTC(y, m, 1, 3)).toISOString();
       const lastDay = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
       const { data: cov, error: covErr } = await db.from("day_offs")
-        .select("date, cover_location_id, substitute_id, rotation_plans!inner(status)")
+        .select("date, employee_id, cover_location_id, substitute_id, rotation_plans!inner(status)")
         .eq("partner_id", partner.id).eq("rotation_plans.status", "published")
         .gte("date", `${month}-01`).lte("date", lastDay);
       if (covErr) { console.error("punches coverages:", covErr); return json({ error: "Não foi possível carregar os pontos." }, 500); }
@@ -391,7 +391,7 @@ serve(async (req: Request): Promise<Response> => {
       // Mesma conta da tela da empresa: só dia escalado e com ponto batido.
       const pay = computePartnerPay({
         punches: recs || [],
-        coverages: (cov || []).map((c: any) => ({ date: c.date, location_id: c.cover_location_id, substitute_id: c.substitute_id })),
+        coverages: (cov || []).map((c: any) => ({ date: c.date, location_id: c.cover_location_id, substitute_id: c.substitute_id, guardian_id: c.employee_id })),
         locations: locs || [],
         holidays: new Map((hols || []).map((h: any) => [h.date, h.name])),
         rates: partner,
@@ -521,7 +521,7 @@ serve(async (req: Request): Promise<Response> => {
           location: l.name ?? "Condomínio",
           start: l.cover_start_time ? String(l.cover_start_time).slice(0, 5) : null,
           end: l.cover_end_time ? String(l.cover_end_time).slice(0, 5) : null,
-          hours: shiftLabel(l) || null,
+          hours: shiftLabel(l, o.employee_id) || null,
           employee_id: o.substitute_id,
           employee_name: staffName(o.substitute_id),
         };

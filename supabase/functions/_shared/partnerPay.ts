@@ -30,7 +30,7 @@ export interface PayRates {
 /** Dia especial da parceira: valor a mais, além da diária, só naquela data. */
 export interface SpecialDay { date: string; name: string; value: number | string | null }
 export interface PayPunch { employee_id: string; type: string; timestamp: string; location_id: string | null }
-export interface PayCoverage { date: string; location_id: string | null; substitute_id: string | null }
+export interface PayCoverage { date: string; location_id: string | null; substitute_id: string | null; /** de quem é a folga: diz qual piscina */ guardian_id?: string | null }
 /**
  * Turno normal da cobertura no condomínio. Passou do fim = hora extra.
  *
@@ -39,8 +39,11 @@ export interface PayCoverage { date: string; location_id: string | null; substit
  * mensagem e no portal — ele não pode sair no horário normal achando que
  * acabou. O pagamento continua pelo ponto batido: `end` segue sendo o fim
  * normal, e é dele que a hora extra é contada.
+ *
+ * `name` + `guardian_ids`: condomínio dividido em piscinas com horários
+ * diferentes. Quem cobre a folga de um guardião segue o horário da piscina dele.
  */
-export interface CoverShift { start: string; end: string; extra?: number }
+export interface CoverShift { start: string; end: string; extra?: number; name?: string; guardian_ids?: string[] }
 export interface PayLocation {
   id: string; name: string;
   cover_shifts?: CoverShift[] | null;
@@ -61,6 +64,8 @@ export function shiftsOf(l?: Omit<PayLocation, "id" | "name"> | null): CoverShif
   if (list.length) return list.map((s) => ({
     start: String(s.start || "").slice(0, 5), end: String(s.end).slice(0, 5),
     ...(extraOf(s.extra) ? { extra: extraOf(s.extra) } : {}),
+    ...(String(s.name || "").trim() ? { name: String(s.name).trim() } : {}),
+    ...(Array.isArray(s.guardian_ids) && s.guardian_ids.length ? { guardian_ids: s.guardian_ids.map(String) } : {}),
   }));
   return l?.cover_end_time
     ? [{ start: String(l.cover_start_time || "").slice(0, 5), end: String(l.cover_end_time).slice(0, 5) }]
@@ -72,10 +77,21 @@ export function shiftsOf(l?: Omit<PayLocation, "id" | "name"> | null): CoverShif
  * folguista lê na mensagem — ele precisa saber até que horas fica, não o
  * horário padrão do condomínio.
  */
-export const shiftLabel = (l?: Omit<PayLocation, "id" | "name"> | null) =>
-  shiftsOf(l).filter((s) => s.start).map((s) =>
-    s.extra ? `${s.start}–${addHours(s.end, s.extra)} (${s.end} + ${s.extra}h extra)` : `${s.start}–${s.end}`,
+export const shiftLabel = (l?: Omit<PayLocation, "id" | "name"> | null, guardianId?: string | null) =>
+  shiftsFor(l, guardianId).filter((s) => s.start).map((s) =>
+    `${s.name ? `${s.name} ` : ""}` +
+    (s.extra ? `${s.start}–${addHours(s.end, s.extra)} (${s.end} + ${s.extra}h extra)` : `${s.start}–${s.end}`),
   ).join(" ou ");
+
+/** Horários que valem para a folga deste guardião (a piscina dele, se dividido). */
+export function shiftsFor(l?: Omit<PayLocation, "id" | "name"> | null, guardianId?: string | null): CoverShift[] {
+  const all = shiftsOf(l);
+  if (!guardianId) return all;
+  const own = all.filter((s) => s.guardian_ids?.includes(guardianId));
+  if (own.length) return own;
+  const open = all.filter((s) => !s.guardian_ids?.length);
+  return open.length ? open : all;
+}
 
 export interface PayDay {
   date: string;
@@ -145,16 +161,16 @@ export function computePartnerPay(input: {
     if (g) g.push(p); else groups.set(k, [p]);
   }
 
-  interface Work { date: string; employeeId: string; list: PayPunch[]; locId: string | null; covers: number }
+  interface Work { date: string; employeeId: string; list: PayPunch[]; locId: string | null; covers: number; guardians: (string | null)[] }
   const works: Work[] = [...groups].map(([k, list]) => {
     const [employeeId, date] = k.split("|");
     const first = list.find((p) => p.type === "entry") ?? list[0];
-    return { date, employeeId, list, locId: first.location_id, covers: 0 };
+    return { date, employeeId, list, locId: first.location_id, covers: 0, guardians: [] };
   });
 
   // Liga cada cobertura a quem trabalhou.
   const open = coverages.map((c) => ({ ...c, done: false }));
-  const take = (w: Work, c: { done: boolean }) => { c.done = true; w.covers++; };
+  const take = (w: Work, c: PayCoverage & { done: boolean }) => { c.done = true; w.covers++; w.guardians.push(c.guardian_id ?? null); };
   // 1) quem estava escalado (uma cobertura por pessoa)
   for (const w of works) {
     const mine = open.filter((c) => !c.done && c.date === w.date && c.substitute_id === w.employeeId);
@@ -180,7 +196,8 @@ export function computePartnerPay(input: {
     const counts = w.covers > 0;
     let raw = 0;
     let extraHours = 0;
-    const shifts = shiftsOf(l);
+    const shifts = counts ? [...new Set(w.guardians)].flatMap((g) => shiftsFor(l, g)) : [];
+    const pools = [...new Set(shifts.map((s) => s.name).filter(Boolean))];
     if (counts && exit && shifts.length) {
       const inMin = entry ? spMin(entry.timestamp) : null;
       let out = spMin(exit.timestamp);
@@ -193,7 +210,7 @@ export function computePartnerPay(input: {
     const holiday = sp ? (String(sp.name || "").trim() || "Feriado especial") : holidays.get(w.date);
     const holidayExtra = !counts ? 0 : sp ? n(sp.value) : holiday ? n(rates.holiday_rate) : 0;
     return {
-      date: w.date, employeeId: w.employeeId, location: l?.name?.trim() || "—",
+      date: w.date, employeeId: w.employeeId, location: (l?.name?.trim() || "—") + (pools.length === 1 ? ` · ${pools[0]}` : ""),
       entry: entry?.timestamp, exit: exit?.timestamp, holiday, special: !!sp, holidayExtra,
       counts, covers: w.covers,
       workingNow: !exit && w.date === today,

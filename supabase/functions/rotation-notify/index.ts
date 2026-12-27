@@ -129,8 +129,11 @@ serve(async (req: Request): Promise<Response> => {
       ? await db.from("locations").select("id, name, cover_shifts, cover_start_time, cover_end_time").in("id", locIds)
       : { data: [] as any[] };
     const locName = new Map((locs || []).map((l: any) => [l.id, l.name]));
-    const locHours = new Map((locs || []).map((l: any) => [l.id,
-      shiftLabel(l) ? ` ${shiftLabel(l)}` : ""]));
+    // Horário da cobertura; condomínio dividido usa a piscina de quem folga
+    const hoursOf = (o: any) => {
+      const label = shiftLabel((locs || []).find((l: any) => l.id === o.cover_location_id), o.employee_id);
+      return label ? ` ${label}` : "";
+    };
 
     const partnerIds = [...new Set((offs || []).map((o: any) => o.partner_id).filter(Boolean))] as string[];
     const { data: partnerRows } = partnerIds.length
@@ -161,7 +164,7 @@ serve(async (req: Request): Promise<Response> => {
       for (const p of partnerRows || []) {
         const mine = (offs || []).filter((o: any) => o.partner_id === p.id);
         const lines = mine.map((o: any) =>
-          `• ${dayLabel(o.date)} — ${locName.get(o.cover_location_id) || "condomínio"}${locHours.get(o.cover_location_id) || ""}` +
+          `• ${dayLabel(o.date)} — ${locName.get(o.cover_location_id) || "condomínio"}${hoursOf(o)}` +
           ` · ${o.substitute_id ? nameOf(o.substitute_id) : "folguista a definir"}`);
         const content = `${situation}|${lines.join("|")}`;
         const hash = await sha256(content);
@@ -268,7 +271,7 @@ serve(async (req: Request): Promise<Response> => {
       const f = { employee_id: fid };
       const mine = (offs || []).filter((o: any) => o.substitute_id === f.employee_id);
       const lines = mine.map((o: any) =>
-        `• ${dayLabel(o.date)} — ${locName.get(o.cover_location_id) || "local a definir"}${locHours.get(o.cover_location_id) || ""} (folga de ${nameOf(o.employee_id)})`);
+        `• ${dayLabel(o.date)} — ${locName.get(o.cover_location_id) || "local a definir"}${hoursOf(o)} (folga de ${nameOf(o.employee_id)})`);
       const content = lines.join("|");
       await deliver(
         f.employee_id, "floater", content,

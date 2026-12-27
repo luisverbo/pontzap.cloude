@@ -73,8 +73,12 @@ async function downloadPlanPdf(plan: Plan, partnerName: string, companyName: str
     doc.setFontSize(9);
     doc.text(`${s.date.slice(8, 10)}/${s.date.slice(5, 7)}  ${WD_FULL[wd]}`, 16, y);
     doc.text(doc.splitTextToSize(s.location, 66)[0], 52, y);
-    if ((s.hours || '').length > 14) doc.setFontSize(6); // dois turnos
-    doc.text((s.hours || '—').replace(' ou ', ' / '), 122, y);
+    const hours = (s.hours || '—').replace(' ou ', ' / ');
+    if (hours.length > 14) { // dois turnos, piscina ou hora extra: letra menor em 2 linhas
+      doc.setFontSize(5.5);
+      const lines: string[] = doc.splitTextToSize(hours, 27).slice(0, 3);
+      doc.text(lines, 122, y - (lines.length - 1) * 1.1);
+    } else doc.text(hours, 122, y);
     doc.setFontSize(9);
     doc.text(doc.splitTextToSize(s.employee_name || 'a definir', 44)[0], 150, y);
     y += 6.5;

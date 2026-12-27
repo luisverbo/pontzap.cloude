@@ -44,11 +44,11 @@ export function PartnerPayPanel({ partner, employees, locations, companyId }: {
       const [y, m] = month.split('-').map(Number);
       const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
       const { data: cov, error: e1 } = await supabase.from('day_offs' as any)
-        .select('date, cover_location_id, substitute_id, rotation_plans!inner(status)')
+        .select('date, employee_id, cover_location_id, substitute_id, rotation_plans!inner(status)')
         .eq('partner_id', partner.id).eq('rotation_plans.status', 'published')
         .gte('date', `${month}-01`).lte('date', last);
       if (e1) throw e1;
-      const coverages = (cov || []).map((c: any) => ({ date: c.date, location_id: c.cover_location_id, substitute_id: c.substitute_id }));
+      const coverages = (cov || []).map((c: any) => ({ date: c.date, location_id: c.cover_location_id, substitute_id: c.substitute_id, guardian_id: c.employee_id }));
       // Equipe atual + quem cobriu e depois saiu da equipe
       const ids = [...new Set([
         ...employees.filter((e) => e.partner_id === partner.id).map((e) => e.id),

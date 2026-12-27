@@ -682,13 +682,14 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
         <div>
           <p className="font-semibold flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-600" />{dirty ? 'Você mudou uma escala já aprovada' : 'Escala aprovada'}</p>
           <p className="text-sm text-muted-foreground">
-            {dirty ? 'Só quem teve o dia alterado recebe mensagem de novo.' : 'Ela já aparece no aplicativo dos funcionários. Para mudar um dia, toque nele na lista abaixo.'}
+            {dirty ? 'Só quem teve o dia alterado recebe mensagem de novo.' : 'Ela já aparece no aplicativo dos funcionários. Para mudar um dia, toque nele na lista abaixo. Mudou o horário de um condomínio? Reenvie: só quem foi afetado recebe.'}
           </p>
         </div>
-        {(dirty || (hasPartnerSlots && first > todayIso())) && (
+        {(dirty || last >= todayIso()) && (
           <div className="flex flex-wrap gap-2">
             {dirty && approveBtn('Salvar e avisar quem mudou', true)}
             {dirty && saveBtn('Salvar sem avisar')}
+            {!dirty && approveBtn('Reenviar para quem teve mudança', false)}
             {hasPartnerSlots && first > todayIso() && partnerBtn('Reabrir para a parceira mudar', false, <Undo2 className="h-4 w-4 mr-2" />)}
           </div>
         )}
