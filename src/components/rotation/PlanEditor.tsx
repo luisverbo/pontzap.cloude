@@ -573,6 +573,23 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
   const spin = <Loader2 className="h-4 w-4 mr-2 animate-spin" />;
   const off = saving || problems.length > 0;
   const changes = plan?.partner_changes || [];
+  /** Como estava antes de a parceira mexer: outro dia? outro funcionário? */
+  const beforeOf = (a: Assignment) => {
+    const loc = locationName(primaryLocationOf(a.guardianId)).trim();
+    let day = dm(a.date);
+    let name = '';
+    [...changes].reverse().forEach((c) => {
+      // Registros antigos não dizem de quem é a folga: vale o condomínio
+      if (c.guardian_id ? c.guardian_id !== a.guardianId : c.location.trim() !== loc) return;
+      if (c.to.startsWith('dia ')) { if (c.to === `dia ${day}`) day = c.from.slice(4); }
+      else if (dm(c.date) === day) name = c.from;
+    });
+    const pick = partnerPick[slotKey(a.guardianId, a.date)];
+    return {
+      oldDate: day !== dm(a.date) ? day : '',
+      oldName: name && name !== 'sem nome' && name !== (pick ? nameOf(pick) : '') ? name : '',
+    };
+  };
   const steps = hasPartnerSlots
     ? ['Você monta', 'Parceira escolhe quem vai', 'Você aprova', 'Funcionários recebem']
     : ['Você monta', 'Você aprova', 'Funcionários recebem'];
@@ -634,16 +651,24 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
       {status === 'partner_confirmed' && (<>
         <div className="space-y-1.5">
           <p className="font-semibold">A parceira devolveu. Confira e aprove</p>
-          {changes.length > 0 ? (
-            <ul className="text-sm space-y-1">
-              {changes.map((c, i) => (
-                <li key={i} className="bg-amber-100 dark:bg-amber-900/40 rounded px-2 py-0.5 w-fit">
-                  {c.location === '—' ? <span className="first-letter:uppercase inline-block">{c.to}</span>
-                    : <>{WEEKDAY_SHORT[weekdayOf(c.date)]} {dm(c.date)} · {c.location}: {c.from} → <strong>{c.to}</strong></>}
+          {changes.some((c) => c.location === '—') && <p className="text-sm text-muted-foreground">Esta escala foi criada pela parceira.</p>}
+          <ul className="divide-y rounded-md border bg-background text-sm">
+            {assignments.filter((a) => isPartnerSlot(a.floaterId)).sort((a, b) => a.date.localeCompare(b.date)).map((a) => {
+              const pick = partnerPick[slotKey(a.guardianId, a.date)];
+              const { oldDate, oldName } = beforeOf(a);
+              return (
+                <li key={slotKey(a.guardianId, a.date)} className="p-2.5">
+                  <p className="font-medium">
+                    {WEEKDAY_SHORT[weekdayOf(a.date)]} {dm(a.date)} · {locationName(primaryLocationOf(a.guardianId)).trim()}
+                    {oldDate && <span className="ml-2 inline-block rounded bg-amber-100 px-1.5 text-xs font-medium text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">ela mudou o dia: era {oldDate}</span>}
+                  </p>
+                  <p className="text-muted-foreground">Folga de {nameOf(a.guardianId)}</p>
+                  <p>Quem vai: {pick ? <strong>{nameOf(pick)}</strong> : <strong className="text-destructive">ninguém escolhido</strong>}
+                    {oldName && <span className="text-muted-foreground"> (antes: {oldName})</span>}</p>
                 </li>
-              ))}
-            </ul>
-          ) : <p className="text-sm text-muted-foreground">Ela não mudou nada.</p>}
+              );
+            })}
+          </ul>
           {plan?.partner_note && <p className="text-sm">Recado dela: <em>{plan.partner_note}</em></p>}
           <p className="text-sm text-muted-foreground">Ao aprovar, guardiões e folguistas recebem os dias deles no WhatsApp.</p>
         </div>

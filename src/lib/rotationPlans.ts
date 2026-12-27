@@ -12,7 +12,7 @@ export interface PlanRow {
   partner_sent_at: string | null;
   partner_confirmed_at: string | null;
   partner_note: string | null;
-  partner_changes: { date: string; location: string; from: string; to: string }[] | null;
+  partner_changes: { date: string; location: string; from: string; to: string; guardian_id?: string }[] | null;
   config: any;
   warnings: string[] | null;
   day_offs?: { date: string; partner_id: string | null; substitute_id: string | null }[];

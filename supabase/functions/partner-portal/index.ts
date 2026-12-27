@@ -326,7 +326,7 @@ serve(async (req: Request): Promise<Response> => {
       if (error) return json({ error: "Não foi possível trocar o dia." }, 500);
       const { data: loc } = await db.from("locations").select("name").eq("id", off.cover_location_id).maybeSingle();
       await touchPlan(plan, {
-        date: newDate, location: loc?.name ?? "",
+        date: newDate, location: loc?.name ?? "", guardian_id: off.employee_id,
         from: `dia ${off.date.slice(8, 10)}/${off.date.slice(5, 7)}`, to: `dia ${newDate.slice(8, 10)}/${newDate.slice(5, 7)}`,
       });
       return json({ success: true });
@@ -427,7 +427,7 @@ serve(async (req: Request): Promise<Response> => {
       const employeeId = body?.employeeId ? String(body.employeeId) : null;
       if (employeeId && !staffIds.includes(employeeId)) return json({ error: "Folguista não é da sua empresa." }, 403);
       const { data: off } = await db.from("day_offs")
-        .select("id, date, partner_id, substitute_id, rotation_plan_id, cover_location_id").eq("id", dayOffId).maybeSingle();
+        .select("id, date, employee_id, partner_id, substitute_id, rotation_plan_id, cover_location_id").eq("id", dayOffId).maybeSingle();
       if (!off || off.partner_id !== partner.id) return json({ error: "Cobertura não encontrada." }, 404);
       const { data: plan } = await db.from("rotation_plans").select("id, status, partner_changes").eq("id", off.rotation_plan_id).maybeSingle();
       if (!plan || !EDITABLE.includes(plan.status)) {
@@ -444,7 +444,7 @@ serve(async (req: Request): Promise<Response> => {
       if (error) return json({ error: "Não foi possível salvar." }, 500);
       const { data: loc } = await db.from("locations").select("name").eq("id", off.cover_location_id).maybeSingle();
       await touchPlan(plan, {
-        date: off.date, location: loc?.name ?? "",
+        date: off.date, location: loc?.name ?? "", guardian_id: off.employee_id,
         from: staffName(off.substitute_id) ?? "sem nome", to: staffName(employeeId) ?? "sem nome",
       });
       return json({ success: true });
