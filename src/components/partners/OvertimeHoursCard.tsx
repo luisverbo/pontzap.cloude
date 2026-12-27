@@ -3,7 +3,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { supabase } from '@/integrations/supabase/client';
-import { shiftsOf, type CoverShift } from '@/lib/partnerReport';
+import { shiftsOf, addHours, type CoverShift } from '@/lib/partnerReport';
 import { toast } from 'sonner';
 import { Clock, Plus, X, Loader2, Check } from 'lucide-react';
 
@@ -54,12 +54,15 @@ export function OvertimeHoursCard({ locations, employees, onSaved }: {
     for (const l of pending) {
       const rows = rowsOf(l).filter((s) => s.start || s.end);
       if (rows.some((s) => !s.end)) { toast.error(`${l.name.trim()}: falta a hora em que termina.`); return; }
+      if (rows.some((s) => s.extra !== undefined && (!Number.isInteger(s.extra) || s.extra < 0 || s.extra > 12))) { toast.error(`${l.name.trim()}: hora extra de 0 a 12 horas inteiras.`); return; }
       if (rows.length > 1 && rows.some((s) => !s.start)) { toast.error(`${l.name.trim()}: com dois turnos, preencha também a hora de início de cada um.`); return; }
     }
     setBusy(true);
     try {
       for (const l of pending) {
-        const rows = rowsOf(l).filter((s) => s.end).sort((a, b) => a.start.localeCompare(b.start));
+        // extra zerado não vai para o banco — só grava quando há hora extra prevista
+        const rows = rowsOf(l).filter((s) => s.end).sort((a, b) => a.start.localeCompare(b.start))
+          .map(({ start, end, extra }) => (extra ? { start, end, extra } : { start, end }));
         const one = rows.length === 1 ? rows[0] : null;
         const { data, error } = await supabase.from('locations').update({
           cover_shifts: rows, cover_start_time: one?.start || null, cover_end_time: one?.end || null,
@@ -69,7 +72,7 @@ export function OvertimeHoursCard({ locations, employees, onSaved }: {
       }
       await onSaved();
       setDraft({});
-      toast.success('Horários salvos. A hora extra já foi somada no valor a pagar.');
+      toast.success('Horários salvos. O folguista passa a receber o horário com a hora extra, e o valor soma pelo ponto.');
     } catch (e: any) {
       toast.error(`Erro ao salvar: ${e?.message || 'desconhecido'}`);
     } finally {
@@ -84,6 +87,7 @@ export function OvertimeHoursCard({ locations, employees, onSaved }: {
           <p className="font-semibold flex items-center gap-2"><Clock className="h-4 w-4 text-primary" />Hora extra por condomínio</p>
           <p className="text-sm text-muted-foreground">
             Coloque o horário normal de cada um. Quem sair <strong>depois do fim</strong> ganha hora extra, e o valor soma sozinho no "A pagar".
+            Se o condomínio costuma pedir hora extra, preencha <strong>+ extra</strong>: o folguista recebe no WhatsApp o horário já somado (17:00 + 1h = <strong>sai às 18:00</strong>), em vez do horário normal.
           </p>
         </div>
         <div className="divide-y rounded-md border">
@@ -105,6 +109,14 @@ export function OvertimeHoursCard({ locations, employees, onSaved }: {
                       <Input type="time" aria-label={`Início em ${l.name.trim()}`} className="w-[7.75rem] px-2 h-9" value={s.start} onChange={(e) => change(l, i, { start: e.target.value })} />
                       <span className="text-xs text-muted-foreground">até</span>
                       <Input type="time" aria-label={`Fim em ${l.name.trim()}`} className="w-[7.75rem] px-2 h-9 font-semibold" value={s.end} onChange={(e) => change(l, i, { end: e.target.value })} />
+                      <span className="text-xs text-muted-foreground">+ extra</span>
+                      <Input type="number" min={0} max={12} step={1} inputMode="numeric" aria-label={`Horas extras previstas em ${l.name.trim()}`}
+                        className="w-[4.25rem] px-2 h-9" placeholder="0" value={s.extra ?? ''}
+                        onChange={(e) => change(l, i, { extra: e.target.value === '' ? undefined : Math.max(0, Math.floor(Number(e.target.value))) })} />
+                      <span className="text-xs text-muted-foreground">h</span>
+                      {s.end && s.extra ? (
+                        <span className="text-xs font-medium text-primary whitespace-nowrap">→ sai às {addHours(s.end, s.extra)}</span>
+                      ) : null}
                       {rows.length > 1 && (
                         <button type="button" aria-label="Tirar turno" className="p-1 text-muted-foreground hover:text-destructive"
                           onClick={() => setDraft({ ...draft, [l.id]: rows.filter((_, j) => j !== i) })}><X className="h-4 w-4" /></button>

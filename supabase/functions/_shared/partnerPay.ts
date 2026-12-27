@@ -31,8 +31,16 @@ export interface PayRates {
 export interface SpecialDay { date: string; name: string; value: number | string | null }
 export interface PayPunch { employee_id: string; type: string; timestamp: string; location_id: string | null }
 export interface PayCoverage { date: string; location_id: string | null; substitute_id: string | null }
-/** Turno normal da cobertura no condomínio. Passou do fim = hora extra. */
-export interface CoverShift { start: string; end: string }
+/**
+ * Turno normal da cobertura no condomínio. Passou do fim = hora extra.
+ *
+ * `extra` = horas extras que o condomínio costuma pedir depois do fim. Serve
+ * SÓ para avisar o folguista do horário real de saída (fim + extra) na
+ * mensagem e no portal — ele não pode sair no horário normal achando que
+ * acabou. O pagamento continua pelo ponto batido: `end` segue sendo o fim
+ * normal, e é dele que a hora extra é contada.
+ */
+export interface CoverShift { start: string; end: string; extra?: number }
 export interface PayLocation {
   id: string; name: string;
   cover_shifts?: CoverShift[] | null;
@@ -40,16 +48,34 @@ export interface PayLocation {
   cover_end_time?: string | null;
 }
 
+const extraOf = (v: unknown) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 && n <= 12 ? n : 0; };
+/** "17:00" + 1 → "18:00". Passa da meia-noite volta ao começo (23:00 + 2 → 01:00). */
+export const addHours = (hhmm: string, h: number) => {
+  const [H, M] = hhmm.split(":").map(Number);
+  const t = ((H * 60 + (M || 0) + h * 60) % 1440 + 1440) % 1440;
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+};
+
 export function shiftsOf(l?: Omit<PayLocation, "id" | "name"> | null): CoverShift[] {
   const list = Array.isArray(l?.cover_shifts) ? l!.cover_shifts.filter((s) => s?.end) : [];
-  if (list.length) return list.map((s) => ({ start: String(s.start || "").slice(0, 5), end: String(s.end).slice(0, 5) }));
+  if (list.length) return list.map((s) => ({
+    start: String(s.start || "").slice(0, 5), end: String(s.end).slice(0, 5),
+    ...(extraOf(s.extra) ? { extra: extraOf(s.extra) } : {}),
+  }));
   return l?.cover_end_time
     ? [{ start: String(l.cover_start_time || "").slice(0, 5), end: String(l.cover_end_time).slice(0, 5) }]
     : [];
 }
-/** "08:00–14:30 ou 14:30–22:00" */
+/**
+ * "08:00–14:30 ou 14:30–22:00". Com hora extra prevista mostra o horário REAL
+ * de saída e diz de onde veio: "08:00–18:00 (17:00 + 1h extra)". É o que o
+ * folguista lê na mensagem — ele precisa saber até que horas fica, não o
+ * horário padrão do condomínio.
+ */
 export const shiftLabel = (l?: Omit<PayLocation, "id" | "name"> | null) =>
-  shiftsOf(l).filter((s) => s.start).map((s) => `${s.start}–${s.end}`).join(" ou ");
+  shiftsOf(l).filter((s) => s.start).map((s) =>
+    s.extra ? `${s.start}–${addHours(s.end, s.extra)} (${s.end} + ${s.extra}h extra)` : `${s.start}–${s.end}`,
+  ).join(" ou ");
 
 export interface PayDay {
   date: string;
