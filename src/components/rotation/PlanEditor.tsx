@@ -13,7 +13,7 @@ import {
   solveRotation, validateRotation, weeksFrom, addDaysIso, mondayOf, weekdayOf, WEEKDAY_SHORT, SOFT,
   type Assignment, type GuardianInput, type FloaterInput, type PlanWeek,
 } from '@/lib/rotationSolver';
-import { MONTH_NAMES, dm, todayIso, periodLabel, spanLabel, weeksIn, type PlanRow } from '@/lib/rotationPlans';
+import { MONTH_NAMES, clipToMonth, dm, monthName, monthsOf, todayIso, periodLabel, spanLabel, weeksIn, type PlanRow } from '@/lib/rotationPlans';
 import { toast } from 'sonner';
 import { Shuffle, Loader2, Send, Save, AlertTriangle, CheckCircle2, Users, UserCheck, Check, ChevronDown, ChevronRight, Trash2, Undo2 } from 'lucide-react';
 
@@ -55,6 +55,8 @@ function WeekdayChips({ value, onChange }: { value: number[]; onChange: (v: numb
   );
 }
 
+const weekLabel = (w: { start_date: string; end_date: string }) => (w.start_date === w.end_date ? `Dia ${dm(w.start_date)}` : `De ${dm(w.start_date)} a ${dm(w.end_date)}`);
+
 /** Em que pé está a escala: feito, agora, depois. */
 function Progress({ steps, current }: { steps: string[]; current: number }) {
   return (
@@ -79,8 +81,10 @@ function Progress({ steps, current }: { steps: string[]; current: number }) {
  * Uma escala. plan = null cria uma nova. Os textos dizem sempre quem recebe o
  * quê: enviar para a parceira NÃO avisa os funcionários; aprovar avisa.
  */
-export function PlanEditor({ plan, plans, companyId, employees, locations, onChanged, onDirty, onCancel }: {
+export function PlanEditor({ plan, month, plans, companyId, employees, locations, onChanged, onDirty, onCancel }: {
   plan: PlanRow | null;
+  /** Escala que vira o mês: a lista mostra só os dias deste mês. */
+  month?: string;
   plans: PlanRow[];
   companyId: string;
   employees: any[];
@@ -312,6 +316,10 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
   const problems = useMemo(() => allProblems.filter((p) => !p.startsWith(SOFT)), [allProblems]);
   const softProblems = useMemo(() => allProblems.filter((p) => p.startsWith(SOFT)), [allProblems]);
 
+  /** Folgas mostradas na lista: só as do mês aberto (o resto está no outro mês). */
+  const shown = month ? assignments.filter((a) => a.date.startsWith(month)) : assignments;
+  const parts = monthsOf({ start_date: first, end_date: last })
+    .map((m) => ({ m, n: assignments.filter((a) => a.date.startsWith(m)).length })).filter((x) => x.n);
   const overlap = guardians.filter((g) => g.selected && floaters.find((f) => f.selected && f.employee_id === g.employee_id));
   const partnerNames = [...new Set(assignments.filter((a) => isPartnerSlot(a.floaterId)).map((a) => nameOf(a.floaterId)))].join(' e ');
   const undefinedCount = assignments.filter((a) => isPartnerSlot(a.floaterId) && !partnerPick[slotKey(a.guardianId, a.date)]).length;
@@ -656,11 +664,13 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
             {assignments.filter((a) => isPartnerSlot(a.floaterId)).sort((a, b) => a.date.localeCompare(b.date)).map((a) => {
               const pick = partnerPick[slotKey(a.guardianId, a.date)];
               const { oldDate, oldName } = beforeOf(a);
+              const nextPay = month && !a.date.startsWith(month);
               return (
                 <li key={slotKey(a.guardianId, a.date)} className="p-2.5">
                   <p className="font-medium">
                     {WEEKDAY_SHORT[weekdayOf(a.date)]} {dm(a.date)} · {locationName(primaryLocationOf(a.guardianId)).trim()}
                     {oldDate && <span className="ml-2 inline-block rounded bg-amber-100 px-1.5 text-xs font-medium text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">ela mudou o dia: era {oldDate}</span>}
+                    {nextPay && <span className="ml-2 inline-block rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-900 dark:bg-sky-900/40 dark:text-sky-100">folha de {monthName(a.date)}</span>}
                   </p>
                   <p className="text-muted-foreground">Folga de {nameOf(a.guardianId)}</p>
                   <p>Quem vai: {pick ? <strong>{nameOf(pick)}</strong> : <strong className="text-destructive">ninguém escolhido</strong>}
@@ -948,6 +958,14 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
               </Card>
             )}
 
+      {parts.length > 1 && (
+        <p className="rounded-md border border-sky-300 bg-sky-50 dark:bg-sky-950/40 px-3 py-2 text-sm">
+          Esta escala vira o mês. A folha fecha no último dia: {parts.map((x, i) => (
+            <span key={x.m}>{i > 0 && ', '}<strong>{x.n} folga(s) em {monthName(x.m)}</strong></span>
+          ))}. {month ? `Aqui estão só as de ${monthName(month)}. Enviar e aprovar vale para a escala inteira.` : 'Depois de salvar, cada parte aparece no seu mês.'}
+        </p>
+      )}
+
       {assignments.length > 0 && (
         <>
                 <div className="flex gap-1 rounded-lg bg-muted p-1 text-sm overflow-x-auto">
@@ -974,12 +992,14 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
                   {view === 'data' ? (
                     <CardContent className="space-y-4">
                       {weeks.map((w) => {
-                        const inWeek = assignments.filter((a) => w.dates.includes(a.date))
+                        const inWeek = shown.filter((a) => w.dates.includes(a.date))
                           .sort((a, b) => a.date.localeCompare(b.date) || nameOf(a.guardianId).localeCompare(nameOf(b.guardianId)));
+                        const wk = month ? clipToMonth({ start_date: w.dates[0], end_date: w.dates[6] }, month) : { start_date: w.dates[0], end_date: w.dates[6] };
+                        if (wk.start_date > wk.end_date) return null; // semana toda no outro mês
                         return (
                           <div key={w.index}>
                             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1.5">
-                              Semana de {dm(w.dates[0])} a {dm(w.dates[6])}
+                              {weekLabel(wk)}
                               {inWeek.length === 0 && <span className="normal-case font-normal"> — sem folgas geradas</span>}
                             </p>
                             {inWeek.length > 0 && (
@@ -1039,7 +1059,8 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
                               <p className="text-xs text-muted-foreground">fixa: {g.offWeekdays.map((w) => WEEKDAY_SHORT[w]).join(', ') || '—'}</p>
                             </td>
                             {weeks.map((w) => {
-                              const a = assignments.find((x) => x.guardianId === g.id && w.dates.includes(x.date));
+                              const a = shown.find((x) => x.guardianId === g.id && w.dates.includes(x.date));
+                              const other = !a && assignments.find((x) => x.guardianId === g.id && w.dates.includes(x.date));
                               const weekend = a && [0, 6].includes(weekdayOf(a.date));
                               return (
                                 <td key={w.index} className="py-2 px-2">
@@ -1055,7 +1076,7 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
                                         <span className="font-medium">{WEEKDAY_SHORT[weekdayOf(a.date)]} {dm(a.date)}</span>
                                         <span className={`block text-xs truncate ${isPartnerSlot(a.floaterId) ? 'text-sky-700 dark:text-sky-300' : 'text-muted-foreground'}`}>{coverLabel(a)}</span>
                                       </>
-                                    ) : '—'}
+                                    ) : other ? <span className="text-xs">em {monthName(other.date)}: {dm(other.date)}</span> : '—'}
                                   </button>
                                 </td>
                               );
@@ -1079,7 +1100,7 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
                   </CardHeader>
                   <CardContent className="space-y-4">
                     {floaterInputs.map((f) => {
-                      const mine = assignments.filter((a) => a.floaterId === f.id)
+                      const mine = shown.filter((a) => a.floaterId === f.id)
                         .sort((a, b) => a.date.localeCompare(b.date));
                       return (
                         <div key={f.id}>
@@ -1211,7 +1232,7 @@ export function PlanEditor({ plan, plans, companyId, employees, locations, onCha
       {plan && (
         <div className="flex justify-end">
           <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={deletePlan} disabled={saving}>
-            <Trash2 className="h-4 w-4 mr-2" />Apagar só esta escala
+            <Trash2 className="h-4 w-4 mr-2" />{month ? `Apagar esta escala inteira (${monthsOf(plan).map(monthName).join(' e ')})` : 'Apagar só esta escala'}
           </Button>
         </div>
       )}

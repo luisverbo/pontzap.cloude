@@ -10,8 +10,17 @@ import { supabase } from '@/integrations/supabase/client';
 import { useEmployees } from '@/hooks/useEmployees';
 import { useLocations } from '@/hooks/useLocations';
 import { getCompanyScope, NO_COMPANY_ID } from '@/lib/companyScope';
-import { STATUS_INFO, monthLabel, periodLabel, spanLabel, todayIso, weeksIn, type PlanRow } from '@/lib/rotationPlans';
+import { STATUS_INFO, clipToMonth, monthLabel, monthName, monthsOf, periodLabel, todayIso, type PlanRow } from '@/lib/rotationPlans';
 import { CalendarRange, ChevronDown, ChevronRight, Plus } from 'lucide-react';
+
+/** Uma escala dentro de um mês. A que vira o mês aparece nos dois, cada um com os seus dias. */
+interface Piece { key: string; plan: PlanRow; month: string; start_date: string; end_date: string; days: NonNullable<PlanRow['day_offs']> }
+const piecesOf = (p: PlanRow): Piece[] => {
+  const offs = p.day_offs || [];
+  return monthsOf(p).map((month) => ({
+    key: `${p.id}|${month}`, plan: p, month, ...clipToMonth(p, month), days: offs.filter((o) => o.date.startsWith(month)),
+  })).filter((x) => x.days.length > 0 || !offs.length);
+};
 
 /** Escala 5x2: uma lista de escalas; cada uma abre, fecha e tem o próprio envio. */
 export default function RotationSchedule() {
@@ -20,10 +29,11 @@ export default function RotationSchedule() {
   const [companyId, setCompanyId] = useState<string | null>(null);
   const [plans, setPlans] = useState<PlanRow[] | null>(null);
   const [error, setError] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null); // id da escala, 'new' ou nada
+  const [openId, setOpenId] = useState<string | null>(null); // `${escala}|${mês}`, 'new' ou nada
   const [showPast, setShowPast] = useState(false);
   const dirty = useRef(false);
   const firstLoad = useRef(true);
+  const latest = useRef<PlanRow[]>([]);
   const setDirty = useCallback((v: boolean) => { dirty.current = v; }, []);
 
   const load = useCallback(async () => {
@@ -37,13 +47,14 @@ export default function RotationSchedule() {
         .eq('company_id', cid).order('start_date', { ascending: true });
       if (err) throw err;
       const list = (data || []) as unknown as PlanRow[];
+      latest.current = list;
       setPlans(list);
       setError(false);
       if (firstLoad.current) {
         firstLoad.current = false;
         // Abre a que está esperando uma decisão sua
-        const live = list.filter((p) => p.end_date >= todayIso());
-        setOpenId((live.find((p) => p.status === 'partner_confirmed') ?? live.find((p) => p.status === 'draft'))?.id ?? null);
+        const live = list.flatMap(piecesOf).filter((x) => x.end_date >= todayIso());
+        setOpenId((live.find((x) => x.plan.status === 'partner_confirmed') ?? live.find((x) => x.plan.status === 'draft'))?.key ?? null);
       }
     } catch (e) {
       console.error('Escalas 5x2:', e);
@@ -71,40 +82,47 @@ export default function RotationSchedule() {
   };
   const onChanged = async (id: string | null) => {
     await load();
-    setOpenId(id);
+    const mine = latest.current.filter((p) => p.id === id).flatMap(piecesOf);
+    // Continua no mesmo mês; escala nova abre no primeiro mês dela
+    setOpenId((cur) => (mine.find((x) => x.key === cur) ?? mine[0])?.key ?? null);
   };
 
   const today = todayIso();
-  const live = (plans || []).filter((p) => p.end_date >= today);
-  const past = (plans || []).filter((p) => p.end_date < today).reverse();
-  const months = [...new Set(live.map((p) => p.start_date.slice(0, 7)))];
+  const pieces = (plans || []).flatMap(piecesOf);
+  const live = pieces.filter((x) => x.end_date >= today);
+  const past = pieces.filter((x) => x.end_date < today).reverse();
+  const months = [...new Set(live.map((x) => x.month))].sort();
 
-  const card = (p: PlanRow) => {
-    const open = openId === p.id;
-    const offs = p.day_offs || [];
-    const missing = offs.filter((o) => o.partner_id && !o.substitute_id).length;
+  const card = (x: Piece) => {
+    const p = x.plan;
+    const open = openId === x.key;
+    const missing = x.days.filter((o) => o.partner_id && !o.substitute_id).length;
+    const all = piecesOf(p);
+    const at = all.findIndex((y) => y.key === x.key);
     const st = STATUS_INFO[p.status];
     return (
-      <Card key={p.id} className={open ? 'border-primary/50 shadow-md' : ''}>
-        <button type="button" onClick={() => toggle(p.id)} aria-expanded={open}
+      <Card key={x.key} className={open ? 'border-primary/50 shadow-md' : ''}>
+        <button type="button" onClick={() => toggle(x.key)} aria-expanded={open}
           className="flex w-full items-center gap-3 rounded-lg p-4 text-left hover:bg-muted/40">
           {open ? <ChevronDown className="h-5 w-5 shrink-0 text-primary" /> : <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" />}
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="font-semibold">Escala de {periodLabel(p)}</span>
+              <span className="font-semibold">Escala de {periodLabel(x)}</span>
               <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span>
             </span>
             <span className="mt-0.5 block text-xs text-muted-foreground">
-              {spanLabel(weeksIn(p))} · {offs.length} folga(s) extra(s)
-              {p.start_date <= today && p.end_date >= today ? ' · acontecendo agora' : ''}
-              {missing > 0 && p.end_date >= today ? ` · ${missing} dia(s) sem funcionário da parceira` : ''}
+              {x.days.length} folga(s) extra(s) · folha de {monthName(x.month)}
+              {at > 0 ? ` · continuação de ${monthName(all[at - 1].month)}` : ''}
+              {all[at + 1] ? ` · continua em ${monthName(all[at + 1].month)}` : ''}
+              {x.start_date <= today && x.end_date >= today ? ' · acontecendo agora' : ''}
+              {missing > 0 && x.end_date >= today ? ` · ${missing} dia(s) sem funcionário da parceira` : ''}
             </span>
           </span>
           <span className="hidden sm:block text-xs text-muted-foreground">{open ? 'Fechar' : 'Abrir'}</span>
         </button>
         {open && companyId && (
           <CardContent className="border-t pt-4">
-            <PlanEditor key={`${p.id}|${p.updated_at}`} plan={p} plans={plans || []} companyId={companyId}
+            <PlanEditor key={`${x.key}|${p.updated_at}`} plan={p} month={all.length > 1 ? x.month : undefined} plans={plans || []} companyId={companyId}
               employees={employees} locations={locations} onChanged={onChanged} onDirty={setDirty} />
           </CardContent>
         )}
@@ -147,7 +165,7 @@ export default function RotationSchedule() {
             {months.map((m) => (
               <section key={m} className="space-y-2">
                 <h2 className="text-sm font-semibold text-muted-foreground first-letter:uppercase">{monthLabel(m)}</h2>
-                {live.filter((p) => p.start_date.startsWith(m)).map(card)}
+                {live.filter((x) => x.month === m).map(card)}
               </section>
             ))}
             {past.length > 0 && (

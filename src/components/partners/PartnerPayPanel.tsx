@@ -95,6 +95,7 @@ export function PartnerPayPanel({ partner, employees, locations, companyId }: {
       : <Skeleton className="h-32 w-full" />;
   }
 
+  const lastDay = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate();
   const t = pay.totals;
   const paid = pay.days.filter((d) => d.counts);
   const outside = pay.days.filter((d) => !d.counts);
@@ -106,6 +107,7 @@ export function PartnerPayPanel({ partner, employees, locations, companyId }: {
         <div className="flex-1 min-w-[180px]">
           <p className="text-xs text-muted-foreground">A pagar em {MONTHS[Number(month.slice(5)) - 1]}</p>
           <p className="text-3xl font-bold text-primary">{brl(t.total)}</p>
+          <p className="text-xs font-medium">Folha de 01/{month.slice(5)} a {lastDay}/{month.slice(5)} · {todaySp().slice(0, 7) > month ? 'mês fechado' : `fecha em ${lastDay}/${month.slice(5)}`}</p>
           <p className="text-xs text-muted-foreground">
             {[
               partner.pay_mode === 'mensal'
@@ -187,7 +189,7 @@ export function PartnerPayPanel({ partner, employees, locations, companyId }: {
 
       <p className="text-xs text-muted-foreground">
         {pay.upcoming > 0 && `Ainda ${pay.upcoming === 1 ? 'falta 1 folga' : `faltam ${pay.upcoming} folgas`} neste mês (só ${pay.upcoming === 1 ? 'entra' : 'entram'} quando baterem o ponto). `}
-        {error ? 'Sem conexão: mostrando o último valor.' : `Atualiza sozinho${updatedAt ? ` · ${updatedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}.`}
+        {error ? 'Sem conexão: mostrando o último valor.' : `O que passar do dia ${lastDay} entra na folha do mês seguinte. Atualiza sozinho${updatedAt ? ` · ${updatedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}.`}
       </p>
     </div>
   );

@@ -26,6 +26,22 @@ export const monthLabel = (m: string) => `${MONTH_NAMES[Number(m.slice(5, 7)) - 
 export const periodLabel = (p: { start_date: string; end_date: string }) => `${dm(p.start_date)} a ${dm(p.end_date)}`;
 export const weeksIn = (p: { start_date: string; end_date: string }) =>
   Math.round((Date.parse(p.end_date) - Date.parse(p.start_date) + 86400000) / (7 * 86400000));
+/** Último dia do mês (28, 29, 30 ou 31). */
+export const lastDayOf = (m: string) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
+export const monthName = (m: string) => MONTH_NAMES[Number(m.slice(5, 7)) - 1];
+export const monthsOf = (p: { start_date: string; end_date: string }) => {
+  const out: string[] = [];
+  for (let m = p.start_date.slice(0, 7); m <= p.end_date.slice(0, 7);) {
+    out.push(m);
+    m = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 1)).toISOString().slice(0, 7);
+  }
+  return out;
+};
+/** O pedaço do período que cai no mês: a folha fecha no último dia do mês. */
+export const clipToMonth = (p: { start_date: string; end_date: string }, m: string) => ({
+  start_date: p.start_date > `${m}-01` ? p.start_date : `${m}-01`,
+  end_date: p.end_date < lastDayOf(m) ? p.end_date : lastDayOf(m),
+});
 export const spanLabel = (n: number) => (n === 1 ? '1 semana' : n === 2 ? '15 dias' : `${n} semanas`);
 
 export const STATUS_INFO: Record<PlanStatus, { label: string; cls: string }> = {

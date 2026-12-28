@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { Fragment, useState, useEffect, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -509,8 +509,12 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                 {open && (<>
                 {plan.status === 'partner_review' && <p className="text-sm">Escolha quem vai em cada dia. Se precisar, troque o dia. No final, envie de volta para a empresa aprovar.</p>}
                 <div className="divide-y rounded-md border">
-                  {plan.slots.map((s) => (
-                    <div key={s.id} className={`flex flex-wrap items-center gap-2 p-2.5 ${!s.employee_id ? 'bg-amber-50/60 dark:bg-amber-950/20' : ''}`}>
+                  {plan.slots.map((s, i) => (<Fragment key={s.id}>
+                    {plan.slots[0].date.slice(0, 7) !== plan.slots[plan.slots.length - 1].date.slice(0, 7)
+                      && s.date.slice(0, 7) !== plan.slots[i - 1]?.date.slice(0, 7) && (
+                      <p className="bg-muted/60 px-2.5 py-1.5 text-xs font-semibold first-letter:uppercase">{MONTHS[Number(s.date.slice(5, 7)) - 1]} · entra no pagamento de {MONTHS[Number(s.date.slice(5, 7)) - 1]}</p>
+                    )}
+                    <div className={`flex flex-wrap items-center gap-2 p-2.5 ${!s.employee_id ? 'bg-amber-50/60 dark:bg-amber-950/20' : ''}`}>
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium">{dayLabel(s.date)} · {s.location}</p>
                         {s.guardian && <p className="text-xs text-muted-foreground">folga de {s.guardian}</p>}
@@ -537,7 +541,7 @@ export default function PartnerPortal({ authMode = false, embedded }: { authMode
                         <Badge variant={s.employee_id ? 'secondary' : 'warning'}>{s.employee_name || 'sem folguista'}</Badge>
                       )}
                     </div>
-                  ))}
+                  </Fragment>))}
                 </div>
                 {plan.status === 'partner_review' && (
                   <div className="space-y-2">
